@@ -1,6 +1,13 @@
 # GPX to Reel
 
-A native iPhone app that turns a GPX file into an animated map video for Instagram and the like. iOS 18 or later.
+A native iPhone app that edits GPX files and turns them into animated map videos for Instagram and the like. iOS 18 or later.
+
+It has two tabs, which work on the same open file.
+
+**GPX Editor:** move, add and delete points on a map, change names, elevations and times, and export the result. The original
+file is never changed.
+
+**Video Editor:**
 
 - **Map:** satellite, hybrid, standard or muted, with 3D terrain and a round Earth seen from space by day, sunset or night.
   Borders, country names and major cities can each be turned on or off.
@@ -11,13 +18,13 @@ A native iPhone app that turns a GPX file into an animated map video for Instagr
 - **Camera, line, points and text:** zoom, tilt, north up, colours, pins or dots or nothing, names, fonts.
 - **Format:** 9:16, 4:5, 1:1 or 16:9, as one video or a clip per stretch, ready to cut photos in between.
 
-A live preview shows every change. The points in the file can also be edited: move, add, delete, and change names,
-elevations and times. The original file is never changed.
+A live preview shows every change, including edits made to the points.
 
 ## What leaves the phone
 
 The GPX file stays on the phone. To draw the map, the app asks Apple for map pictures and
 [AWS Open Data](https://registry.opendata.aws/terrain-tiles/) for terrain heights, so both see which areas are shown.
+Wi‑Fi Only stops these downloads on mobile data and hotspots; without it, making a video there asks first.
 
 ## Limits
 

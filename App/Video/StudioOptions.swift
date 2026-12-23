@@ -6,10 +6,17 @@ struct StudioOptions: View {
     @ObservedObject var studio: StudioModel
     let tab: StudioView.Tab
     let board: Storyboard
+    @ObservedObject private var connection = Connection.shared
     @State private var photo: PhotosPickerItem?
     @State private var pickingFile = false
     @State private var addingCountry = false
     @State private var openLeg: UInt32?
+
+    init(studio: StudioModel, tab: StudioView.Tab, board: Storyboard) {
+        self.studio = studio
+        self.tab = tab
+        self.board = board
+    }
 
     private var s: VideoSettings { studio.settings }
     private var route: Route { board.route }
@@ -175,6 +182,9 @@ struct StudioOptions: View {
             toggle("3D Landscape", \.terrain)
             if s.terrain { slide("Height of Hills", \.terrainScale, 0.5...4, step: 0.1, Self.times) }
         } footer: { Text("Real mountains and valleys, for routes seen from close by. Takes longer to load.") }
+        Section {
+            Toggle("Wi‑Fi Only", isOn: $connection.wifiOnly)
+        } footer: { Text("Loads no new maps for the preview or a video on mobile data or a hotspot. The map for editing points still uses mobile data.") }
     }
 
     @ViewBuilder private var camera: some View {

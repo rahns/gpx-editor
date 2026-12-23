@@ -3,8 +3,10 @@ import SwiftUI
 /// Moves, adds and removes points on a map.
 struct PointEditorView: View {
     @ObservedObject var model: EditorModel
-    @Environment(\.dismiss) private var dismiss
+    let studio: StudioModel
+    let open: () -> Void
     @State private var showingList = false
+    @State private var showingAbout = false
     @State private var editing: PointRef?
 
     var body: some View {
@@ -17,23 +19,23 @@ struct PointEditorView: View {
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
-            if model.busy {
-                ProgressView().controlSize(.large).padding(24).background(.regularMaterial, in: .rect(cornerRadius: 16))
-            }
         }
+        .sheet(isPresented: $showingAbout) { AboutView(studio: studio) }
         .sheet(isPresented: $showingList) { PointListView(model: model) }
         .sheet(item: $editing) { EditPointView(model: model, ref: $0) }
         .sheet(item: $model.export) { e in ShareSheet(urls: [e.url]) { model.exported() } }
-        .alert("GPX to Reel", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
-            Button("OK") {}
-        } message: { Text(model.message ?? "") }
     }
 
     private var topBar: some View {
         HStack(spacing: 8) {
             Menu {
+                Button("Open File…", systemImage: "folder", action: open)
+                Divider()
                 Button("Show Everything", systemImage: "arrow.up.left.and.arrow.down.right") { model.look(at: .everything) }
                 Toggle("Satellite Map", systemImage: "globe", isOn: $model.satellite)
+                Divider()
+                ShareAppButton()
+                Button("Help and About", systemImage: "questionmark.circle") { showingAbout = true }
             } label: {
                 HStack(spacing: 6) {
                     VStack(alignment: .leading, spacing: 1) {
@@ -50,7 +52,6 @@ struct PointEditorView: View {
             .accessibilityIdentifier("file")
             Spacer(minLength: 0)
             HStack(spacing: 0) {
-                icon("Done", "checkmark") { model.selection = .none; model.mode = .browse; dismiss() }
                 icon("Undo", "arrow.uturn.backward") { model.undo() }
                     .disabled(model.editor?.undoLabel == nil)
                 icon("Redo", "arrow.uturn.forward") { model.redo() }

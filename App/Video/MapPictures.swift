@@ -21,7 +21,7 @@ final class MapPictures: @unchecked Sendable {
     }
 
     enum Trouble: LocalizedError {
-        case unavailable
+        case unavailable, paused
         var errorDescription: String? { "The map couldn't be loaded. Check the internet connection and try again." }
     }
 
@@ -86,8 +86,27 @@ final class MapPictures: @unchecked Sendable {
         next()
     }
 
-    /// Waits until all of these are there.
+    /// Waits until all of these are there, and as long as it takes for downloading to be allowed.
     @MainActor func load(_ keys: [Key]) async throws {
+        while true {
+            if keys.contains(where: { !has($0) }) { try await Connection.shared.waitUntilAllowed() }
+            do { return try await loadNow(keys) } catch Trouble.paused { continue }
+        }
+    }
+
+    /// Stops everything under way when downloading isn't allowed any more, or carries on.
+    @MainActor func connectionChanged() {
+        guard Connection.shared.isBlocked else { next(); return }
+        let stopped = running.values
+        running = [:]
+        stopped.forEach { $0.cancel() }
+        order = []
+        let waiting = demands.values.flatMap { $0 }
+        demands = [:]
+        waiting.forEach { $0.resume(throwing: Trouble.paused) }
+    }
+
+    @MainActor private func loadNow(_ keys: [Key]) async throws {
         // Marks those already here as in use, so they aren't cleared away for the new ones.
         for key in keys { _ = picture(key) }
         for key in keys where !has(key) {
@@ -107,6 +126,7 @@ final class MapPictures: @unchecked Sendable {
     }
 
     @MainActor private func next() {
+        guard !Connection.shared.isBlocked else { return }
         while running.count < Self.atOnce {
             let key: Key
             if let i = order.firstIndex(where: { running[$0] == nil }) {
@@ -145,10 +165,15 @@ final class MapPictures: @unchecked Sendable {
         ])
         let snapshotter = MKMapSnapshotter(options: options)
         running[key] = snapshotter
+        let number = ObjectIdentifier(snapshotter)
         snapshotter.start(with: DispatchQueue.global(qos: .userInitiated)) { [weak self] snapshot, error in
             guard let self else { return }
             let texture = snapshot.flatMap { self.texture($0, t) }
-            DispatchQueue.main.async { MainActor.assumeIsolated { self.finish(key, texture) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                // Not if it was stopped meanwhile.
+                guard let now = self.running[key], ObjectIdentifier(now) == number else { return }
+                self.finish(key, texture)
+            } }
         }
     }
 
@@ -253,20 +278,25 @@ final class LandLoader: @unchecked Sendable {
 
     @MainActor private func task(_ id: TileID) -> Task<Void, Error> {
         if let t = tasks[id] { return t }
+        let metered = Connection.shared.allowsMetered
         let t = Task { [land, session] in
             defer { tasks[id] = nil }
-            let heights = try await Self.fetch(id, session)
+            let heights = try await Self.fetch(id, session, metered: metered)
             land.add(id, heights)
         }
         tasks[id] = t
         return t
     }
 
-    private static func fetch(_ id: TileID, _ session: URLSession) async throws -> [Float] {
+    private static func fetch(_ id: TileID, _ session: URLSession, metered: Bool) async throws -> [Float] {
         guard let url = URL(string: "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/\(id.z)/\(id.x)/\(id.y).png") else { throw Trouble.unavailable }
+        // Heights that are kept on the phone still come from there.
+        var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 20)
+        request.allowsExpensiveNetworkAccess = metered
+        request.allowsCellularAccess = metered
         for attempt in 0..<3 {
             if attempt > 0 { try await Task.sleep(for: .seconds(Double(attempt))) }
-            guard let (data, response) = try? await session.data(from: url), let http = response as? HTTPURLResponse else { continue }
+            guard let (data, response) = try? await session.data(for: request), let http = response as? HTTPURLResponse else { continue }
             // Nothing there: sea.
             if http.statusCode == 404 || http.statusCode == 403 { return [Float](repeating: 0, count: TerrainMap.side * TerrainMap.side) }
             if http.statusCode == 200, let heights = TerrainMap.decode(data) { return heights }

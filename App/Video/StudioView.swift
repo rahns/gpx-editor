@@ -4,6 +4,8 @@ import SwiftUI
 struct StudioView: View {
     @ObservedObject var studio: StudioModel
     let fileName: String
+    /// There's a newer route on its way.
+    let waiting: Bool
     let open: () -> Void
     let editPoints: () -> Void
     @State private var tab = Tab.looks
@@ -40,6 +42,8 @@ struct StudioView: View {
                     StudioOptions(studio: studio, tab: tab, board: board)
                 } else if let route = studio.broken {
                     ContentUnavailableView("Can't Make Videos", systemImage: "exclamationmark.triangle", description: Text(route))
+                } else if waiting || studio.building {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if studio.route == nil, studio.choices.hiddenLists.isEmpty {
                     ContentUnavailableView {
                         Label("No Route in This File", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
@@ -66,7 +70,6 @@ struct StudioView: View {
         HStack(spacing: 10) {
             Menu {
                 Button("Open File…", systemImage: "folder", action: open)
-                Button("Edit Points", systemImage: "pencil.and.outline", action: editPoints)
                 Divider()
                 ShareAppButton()
                 Button("Help and About", systemImage: "questionmark.circle") { showingAbout = true }
@@ -117,8 +120,15 @@ struct StudioView: View {
 
 struct PreviewView: View {
     @ObservedObject var playback: Playback
+    @ObservedObject private var connection = Connection.shared
     let studio: StudioModel
     let board: Storyboard
+
+    init(playback: Playback, studio: StudioModel, board: Storyboard) {
+        self.playback = playback
+        self.studio = studio
+        self.board = board
+    }
 
     var body: some View {
         VStack(spacing: 2) {
@@ -134,9 +144,15 @@ struct PreviewView: View {
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if playback.loading {
+                if playback.loading, !connection.isBlocked {
                     ProgressView().controlSize(.small).tint(.white).padding(7).background(.black.opacity(0.35), in: .circle).padding(8)
                         .accessibilityLabel("Loading the map")
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if playback.loading, connection.isBlocked {
+                    Label("Waiting for Wi‑Fi to load maps", systemImage: "wifi.slash").font(.caption.weight(.medium))
+                        .padding(.horizontal, 12).padding(.vertical, 7).background(.regularMaterial, in: .capsule).padding(8)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -165,8 +181,10 @@ struct PreviewView: View {
 
 struct MakeVideoView: View {
     @ObservedObject var studio: StudioModel
+    @ObservedObject private var connection = Connection.shared
     @Environment(\.dismiss) private var dismiss
     @State private var inClips = false
+    @State private var warning = false
     @State private var sharing = false
     @State private var saved = false
     @State private var saving = false
@@ -184,11 +202,23 @@ struct MakeVideoView: View {
                     }
                 }
         }
+        .alert("You're on Mobile Data", isPresented: $warning) {
+            Button("Continue") { studio.make(inClips: inClips) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Making a video downloads a lot of map pictures. On mobile data or a hotspot, that can use up your allowance or cost extra.")
+        }
         .interactiveDismissDisabled(working)
         .presentationDetents([.medium, .large])
     }
 
     private var working: Bool { if case .working = studio.making { true } else { false } }
+
+    init(studio: StudioModel) { self.studio = studio }
+
+    private func begin() {
+        if connection.isMetered { warning = true } else { studio.make(inClips: inClips) }
+    }
 
     @ViewBuilder private var content: some View {
         switch studio.making {
@@ -199,7 +229,7 @@ struct MakeVideoView: View {
             ContentUnavailableView {
                 Label("The Video Wasn't Made", systemImage: "exclamationmark.triangle")
             } description: { Text(why) } actions: {
-                Button("Try Again") { studio.make(inClips: inClips) }.buttonStyle(.borderedProminent)
+                Button("Try Again", action: begin).buttonStyle(.borderedProminent).disabled(connection.isBlocked)
             }
         }
     }
@@ -225,7 +255,12 @@ struct MakeVideoView: View {
                 Text("Every frame gets its own full-quality map, so this can take a few minutes. Keep the app open meanwhile.")
             }
             Section {
-                Button { studio.make(inClips: inClips) } label: { Text("Start").font(.headline).frame(maxWidth: .infinity) }
+                Toggle("Wi‑Fi Only", isOn: $connection.wifiOnly)
+            } footer: {
+                if connection.isBlocked { Text("The phone isn't on Wi‑Fi. Connect to it, or turn this off to use mobile data.") }
+            }
+            Section {
+                Button { begin() } label: { Text("Start").font(.headline).frame(maxWidth: .infinity) }.disabled(connection.isBlocked)
             }
         }
     }
@@ -234,7 +269,12 @@ struct MakeVideoView: View {
         VStack(spacing: 18) {
             Text(part, format: .percent.precision(.fractionLength(0))).font(.system(size: 52, weight: .bold, design: .rounded)).monospacedDigit()
             ProgressView(value: min(max(part, 0), 1)).padding(.horizontal, 40)
-            Text("Keep the app open until it's done.").font(.subheadline).foregroundStyle(.secondary)
+            if connection.isBlocked {
+                Label("Waiting for Wi‑Fi", systemImage: "wifi.slash").font(.subheadline.weight(.semibold))
+                if !connection.wifiOnly { Button("Use Mobile Data") { connection.agree() }.buttonStyle(.bordered) }
+            } else {
+                Text("Keep the app open until it's done.").font(.subheadline).foregroundStyle(.secondary)
+            }
             Button("Cancel", role: .cancel) { studio.stopMaking() }.buttonStyle(.bordered)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

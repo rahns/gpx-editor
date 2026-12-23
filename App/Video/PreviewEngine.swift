@@ -72,6 +72,11 @@ final class PreviewEngine {
         studio.maps.arrived = { [weak self] in self?.draw() }
     }
 
+    func connectionChanged() {
+        landFailed = nil
+        draw()
+    }
+
     func show(_ s: FrameSource?) {
         source = s
         if let s {

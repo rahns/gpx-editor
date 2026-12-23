@@ -56,6 +56,16 @@ enum VideoExporter {
         return s.isEmpty ? "Reel" : String(s.prefix(80))
     }
 
+    /// Waits while downloading isn't allowed, instead of giving up.
+    @MainActor private static func hills(_ ids: Set<TileID>, _ studio: Studio) async throws {
+        while true {
+            do { return try await studio.lands.load(ids) } catch {
+                guard Connection.shared.isBlocked else { throw error }
+                try await Connection.shared.waitUntilAllowed()
+            }
+        }
+    }
+
     private static func write(_ piece: Piece, to url: URL, _ source: FrameSource, _ studio: Studio, _ renderer: FrameRenderer,
                               _ step: () async -> Void) async throws {
         let s = source.settings, width = Int(source.maker.width), height = Int(source.maker.height)
@@ -106,7 +116,7 @@ enum VideoExporter {
                     await MainActor.run { maps.wish(for: wishes) }
                     Task { try? await studio.lands.load(land) }
                 }
-                try await studio.lands.load(maker.landNeeded(at: t))
+                try await hills(maker.landNeeded(at: t), studio)
                 let scene = maker.scene(at: t)
                 try await maps.load(scene.tiles.map { .init(look: look, id: $0.pick.id) })
                 while !input.isReadyForMoreMediaData {

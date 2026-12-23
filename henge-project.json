@@ -6,7 +6,7 @@
   "commands": ["sh foundry/assets.sh"],
   "sources": ["App/**/*.swift", "Core/Sources/**/*.swift"],
   "frameworks": ["UIKit", "SwiftUI", "Combine", "MapKit", "CoreLocation", "UniformTypeIdentifiers",
-    "Metal", "QuartzCore", "CoreGraphics", "CoreText", "CoreVideo", "CoreMedia", "AVFoundation", "Photos", "PhotosUI", "MessageUI"],
+    "Metal", "Network", "QuartzCore", "CoreGraphics", "CoreText", "CoreVideo", "CoreMedia", "AVFoundation", "Photos", "PhotosUI", "MessageUI"],
   "resources": [
     "build/assets/Assets.car:Assets.car",
     "build/assets/AppIcon60x60@2x.png:AppIcon60x60@2x.png",

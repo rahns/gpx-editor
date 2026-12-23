@@ -28,7 +28,7 @@ final class StudioModel: ObservableObject {
     private let engine: PreviewEngine?
     private var document: GPXDocument?
     private var fileName = ""
-    private var building = false
+    private(set) var building = false
     private var stale = false
     private var routeStale = false
     private var saveTask: Task<Void, Never>?
@@ -56,6 +56,10 @@ final class StudioModel: ObservableObject {
             self.engine = engine
             playback = engine.playback
             broken = nil
+            Connection.shared.changed = { [weak engine] in
+                studio.maps.connectionChanged()
+                engine?.connectionChanged()
+            }
         } catch {
             studio = nil
             engine = nil
@@ -78,6 +82,10 @@ final class StudioModel: ObservableObject {
         }
         if file != fileName {
             fileName = file
+            // Not the last trip while the new one is worked out.
+            route = nil
+            board = nil
+            engine?.show(nil)
             let saved = UserDefaults.standard.data(forKey: Self.choicesKey).flatMap { try? JSONDecoder().decode(RouteChoices.Saved.self, from: $0) }
             if let saved, saved.file == file {
                 choices = RouteChoices(saved, d)
@@ -97,13 +105,13 @@ final class StudioModel: ObservableObject {
         rebuild()
     }
 
-    /// Settings can change faster than a storyboard is made; the last one always gets made.
     /// Every country that isn't on the route yet, by name.
     var otherCountries: [CountryMap.Country] {
         let there = Set(journey.visits.map(\.name))
         return (studio?.countries.countries ?? []).filter { !there.contains($0.name) }.sorted { $0.name < $1.name }
     }
 
+    /// Settings can change faster than a storyboard is made; the last one always gets made.
     private func rebuild() {
         stale = true
         guard !building, let document else { return }
@@ -226,6 +234,7 @@ final class StudioModel: ObservableObject {
         saveNow()
         engine.paused = true
         making = .working(0)
+        Connection.shared.startExport()
         UIApplication.shared.isIdleTimerDisabled = true
         let s = settings, c = choices, j = journey, name = s.title.isEmpty ? (fileName as NSString).deletingPathExtension : s.title
         makeTask = Task {
@@ -243,6 +252,7 @@ final class StudioModel: ObservableObject {
                 making = error is CancellationError || Task.isCancelled ? .no : .failed(error.localizedDescription)
             }
             UIApplication.shared.isIdleTimerDisabled = false
+            Connection.shared.endExport()
             engine.paused = false
         }
     }
