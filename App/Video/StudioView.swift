@@ -265,7 +265,7 @@ struct MakeVideoView: View {
     }
 
     private static var leaving: String {
-        if #available(iOS 26.0, *) { return "You can use other apps now. It carries on more slowly there, and the Dynamic Island shows how far it is." }
+        if BackgroundWork.shared.carriesOn { return "You can use other apps now. It carries on more slowly there, and the Dynamic Island shows how far it is." }
         return "You can leave the app for about half a minute. After that it waits until you're back."
     }
 

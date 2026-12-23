@@ -94,6 +94,9 @@ final class BackgroundWork {
         } else { endShort() }
     }
 
+    /// iOS has agreed to let the video go on for as long as it takes.
+    var carriesOn: Bool { systemTask != nil }
+
     /// Whether there's time to work right now.
     var mayWork: Bool { !isAway || systemTask != nil || short != .invalid }
 
