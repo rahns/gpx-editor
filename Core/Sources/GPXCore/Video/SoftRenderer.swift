@@ -5,6 +5,8 @@ final class PictureData: @unchecked Sendable {
     struct Level { let width: Int, height: Int, pixels: UnsafeMutablePointer<SIMD4<UInt8>> }
     /// From full size down to a single pixel.
     let levels: [Level]
+    /// The same, for reading from many threads: each look into the array would count a reference, and they'd wait for each other.
+    fileprivate let table: UnsafeMutablePointer<Level>
 
     var width: Int { levels[0].width }
     var height: Int { levels[0].height }
@@ -15,9 +17,14 @@ final class PictureData: @unchecked Sendable {
         var levels = [first]
         while let l = levels.last, l.width > 1 || l.height > 1 { levels.append(Self.half(l)) }
         self.levels = levels
+        table = .allocate(capacity: levels.count)
+        table.initialize(from: levels, count: levels.count)
     }
 
-    deinit { for l in levels { l.pixels.deallocate() } }
+    deinit {
+        for l in levels { l.pixels.deallocate() }
+        table.deallocate()
+    }
 
     private static func half(_ l: Level) -> Level {
         let w = max(l.width / 2, 1), h = max(l.height / 2, 1)
@@ -40,7 +47,7 @@ final class PictureData: @unchecked Sendable {
 /// Not thread-safe itself, but it uses every core.
 final class SoftRenderer {
     let width: Int, height: Int
-    private var meshes: [TileID: (version: Int, mesh: TileMesh)] = [:]
+    private var meshes: [TileID: (sources: [TileID?], mesh: TileMesh)] = [:]
     private static let band = 48
 
     init(width: Int, height: Int) {
@@ -86,9 +93,8 @@ final class SoftRenderer {
             }
         }
         colors(f.sky, tests: false, writes: false)
-        let version = land.version
         for tile in f.tiles {
-            let mesh = mesh(tile.pick.id, f, land, version), picture = find(tile.pick.id, picture)
+            let mesh = mesh(tile.pick.id, f, land), picture = find(tile.pick.id, picture)
             jobs.append { [self] in batch(tile, mesh, picture, f, look) }
         }
         colors(f.line, tests: true, writes: false)
@@ -127,14 +133,14 @@ final class SoftRenderer {
         return Picture(data: nil, part: SIMD3(0, 0, 1))
     }
 
-    private func mesh(_ id: TileID, _ f: FrameScene, _ land: TerrainMap, _ version: Int) -> TileMesh {
+    private func mesh(_ id: TileID, _ f: FrameScene, _ land: TerrainMap) -> TileMesh {
         let hilly = f.relief > 0 && id.z >= TerrainMap.minZoom + 2
         guard hilly || f.isRound else { return .flat }
-        let version = hilly ? version : -1
-        if let m = meshes[id], m.version == version { return m.mesh }
+        let sources = hilly ? land.sources(of: id) : []
+        if let m = meshes[id], m.sources == sources { return m.mesh }
         if meshes.count > 300 { meshes = [:] }
         let made = hilly ? TileMesh(id, land) : TileMesh(round: id)
-        meshes[id] = (version, made)
+        meshes[id] = (sources, made)
         return made
     }
 
@@ -337,11 +343,10 @@ final class SoftRenderer {
                                 color *= light * look.light
                                 let fog = min(max((back - look.fogStart) * look.fogScale, 0), 1)
                                 color += (look.haze - color) * fog
-                                color.w = 1
+                                color = SIMD4(min(color.x, 1), min(color.y, 1), min(color.z, 1), 1)
                             }
                         }
                     }
-                    color.clamp(lowerBound: .zero, upperBound: SIMD4(repeating: 1))
                     blend(n, color, inside)
                 }
             }
@@ -367,14 +372,15 @@ final class SoftRenderer {
             for k in 0..<4 where inside[k] { samples[n * 4 + k] = color + samples[n * 4 + k] * rest }
         }
 
+        @inline(__always) private static func byte(_ v: Float) -> UInt8 { UInt8(truncatingIfNeeded: Int32(min(max(v, 0), 255))) }
+
         func finish(into base: UnsafeMutableRawPointer, _ bytesPerRow: Int) {
             for y in top..<bottom {
                 let out = (base + y * bytesPerRow).assumingMemoryBound(to: SIMD4<UInt8>.self)
                 for x in 0..<width {
                     let n = (y - top) * width + x, s = samples + n * 4
-                    var c = split[n] ? (s[0] + s[1] + s[2] + s[3]) * 0.25 : whole[n]
-                    c.w = 1
-                    out[x] = SIMD4<UInt8>(truncatingIfNeeded: SIMD4<Int32>(c * 255 + 0.5))
+                    let c = (split[n] ? (s[0] + s[1] + s[2] + s[3]) * 0.25 : whole[n]) * 255 + 0.5
+                    out[x] = SIMD4(Self.byte(c.x), Self.byte(c.y), Self.byte(c.z), 255)
                 }
             }
         }
@@ -383,13 +389,16 @@ final class SoftRenderer {
     /// Reads a picture smoothly at any size, also when it's seen at a slant.
     private struct Sampler {
         /// How to read around one place: which two of the smaller copies, and how many times along the slant.
-        struct Way { var level = 0, more: Float = 0, count = 1, step = SIMD2<Float>.zero }
+        struct Way { var level = 0, more: Float = 0, count = 1, step = SIMD2<Float>.zero, scale: Float = 1 / 255 }
 
-        let data: PictureData
-        let size: SIMD2<Float>
+        /// The picture itself is kept by its batch.
+        private let levels: UnsafeMutablePointer<PictureData.Level>
+        private let last: Int
+        private let size: SIMD2<Float>
 
         init(_ d: PictureData) {
-            data = d
+            levels = d.table
+            last = d.levels.count - 1
             size = SIMD2(Float(d.width), Float(d.height))
         }
 
@@ -399,30 +408,44 @@ final class SoftRenderer {
             let long = max(la, lb), short = max(min(la, lb), 1e-6)
             guard long.isFinite, long > 0 else { return Way() }
             let n = long <= 1 ? 1 : min(max(Int((long / short).rounded()), 1), 6)
-            let level = min(max(log2(long / Float(n)), 0), Float(data.levels.count - 1))
-            return Way(level: Int(level), more: level - Float(Int(level)), count: n, step: (la > lb ? dx : dy) / Float(n))
+            let level = min(max(log2(long / Float(n)), 0), Float(last))
+            return Way(level: Int(level), more: level - Float(Int(level)), count: n, step: (la > lb ? dx : dy) / Float(n), scale: 1 / Float(255 * n))
         }
+
+        // Four channels at once in one whole number, 16 bits for each: many times faster than converting every pixel read.
+        private static let lanes: UInt64 = 0x00FF_00FF_00FF_00FF
 
         @inline(__always) func color(_ p: SIMD2<Float>, _ way: Way) -> SIMD4<Float> {
-            var sum = SIMD4<Float>.zero
-            var q = p - way.step * (Float(way.count - 1) / 2)
+            var sum: UInt64 = 0
+            var x = p.x - way.step.x * (Float(way.count - 1) / 2), y = p.y - way.step.y * (Float(way.count - 1) / 2)
+            let more = UInt64(way.more * 256), near = levels[way.level]
+            let far = more > 8 ? levels[min(way.level + 1, last)] : near
             for _ in 0..<way.count {
-                sum += read(q, way.level) * (1 - way.more)
-                if way.more > 0.01 { sum += read(q, min(way.level + 1, data.levels.count - 1)) * way.more }
-                q += way.step
+                var c = Self.read(near, x, y)
+                if more > 8 { c = ((c &* (256 &- more) &+ Self.read(far, x, y) &* more) &>> 8) & Self.lanes }
+                sum &+= c
+                x += way.step.x
+                y += way.step.y
             }
-            return sum / (Float(way.count) * 255)
+            return SIMD4(Float(UInt32(truncatingIfNeeded: sum & 0xFFFF)), Float(UInt32(truncatingIfNeeded: (sum &>> 16) & 0xFFFF)),
+                         Float(UInt32(truncatingIfNeeded: (sum &>> 32) & 0xFFFF)), Float(UInt32(truncatingIfNeeded: sum &>> 48))) * way.scale
         }
 
-        @inline(__always) private func read(_ p: SIMD2<Float>, _ level: Int) -> SIMD4<Float> {
-            let l = data.levels[level]
-            let x = min(max(p.x * Float(l.width) - 0.5, 0), Float(l.width - 1)), y = min(max(p.y * Float(l.height) - 0.5, 0), Float(l.height - 1))
-            let i = Int(x), j = Int(y), fx = x - Float(i), fy = y - Float(j)
+        @inline(__always) private static func spread(_ p: UInt32) -> UInt64 {
+            var x = UInt64(p)
+            x = (x | x &<< 16) & 0x0000_FFFF_0000_FFFF
+            return (x | x &<< 8) & lanes
+        }
+
+        @inline(__always) private static func read(_ l: PictureData.Level, _ u: Float, _ v: Float) -> UInt64 {
+            // In 256ths of a pixel.
+            let x = Int32(min(max(u * Float(l.width) - 0.5, 0), Float(l.width - 1)) * 256), y = Int32(min(max(v * Float(l.height) - 0.5, 0), Float(l.height - 1)) * 256)
+            let i = Int(x &>> 8), j = Int(y &>> 8), fx = UInt64(x & 255), fy = UInt64(y & 255)
             let right = i + 1 < l.width ? 1 : 0, below = j + 1 < l.height ? l.width : 0
-            let k = l.pixels + j * l.width + i
-            let a = SIMD4<Float>(k[0]), b = SIMD4<Float>(k[right]), c = SIMD4<Float>(k[below]), d = SIMD4<Float>(k[below + right])
-            let up = a + (b - a) * fx, down = c + (d - c) * fx
-            return up + (down - up) * fy
+            let k = UnsafeRawPointer(l.pixels).assumingMemoryBound(to: UInt32.self) + j * l.width + i
+            let up = ((spread(k[0]) &* (256 &- fx) &+ spread(k[right]) &* fx) &>> 8) & lanes
+            let down = ((spread(k[below]) &* (256 &- fx) &+ spread(k[below + right]) &* fx) &>> 8) & lanes
+            return ((up &* (256 &- fy) &+ down &* fy) &>> 8) & lanes
         }
     }
 }

@@ -88,7 +88,8 @@ func svg(_ items: [OverlayItem], _ w: Int, _ h: Int, background: String, font: S
 }
 
 /// Paints frames to look at: `VIDEO_JOBS=jobs.json swift test --filter FramePreview`. Each job names a GPX file, the
-/// settings that differ from the usual ones, and the moments wanted.
+/// settings that differ from the usual ones, and the moments wanted. With `VIDEO_TIMING=20` it times that many
+/// frames instead.
 final class FramePreview: XCTestCase {
     private struct Job: Decodable {
         let gpx: String
@@ -118,6 +119,29 @@ final class FramePreview: XCTestCase {
             let (w, h) = settings.size(shortSide: job.short)
             let land = TerrainMap()
             let maker = FrameMaker(board, land: land, borders: borders, places: places, countries: countries, width: w, height: h, measure: RoughText.measure(settings.font))
+            if let count = ProcessInfo.processInfo.environment["VIDEO_TIMING"].flatMap({ Int($0) }) {
+                // Where the time goes in a stretch of frames, as when a video is made.
+                var spent: [String: Double] = [:]
+                func time<T>(_ what: String, _ f: () -> T) -> T {
+                    let began = Date()
+                    defer { spent[what, default: 0] += Date().timeIntervalSince(began) * 1000 }
+                    return f()
+                }
+                let soft = SoftRenderer(width: w, height: h)
+                var out = [UInt8](repeating: 0, count: w * h * 4)
+                let grey = FramePainter.picture { _, _ in SIMD3(0.4, 0.5, 0.3) }
+                for i in 0..<count {
+                    let t = job.times[0] + Double(i) / 60
+                    for tile in maker.landNeeded(at: t) where !land.has(tile) { if let h = Self.fetch(tile) { land.add(tile, h) } }
+                    _ = time("needs") { maker.landNeeded(at: t) }
+                    _ = time("tiles") { maker.tilesNeeded(at: t) }
+                    let scene = time("scene") { maker.scene(at: t) }
+                    time("soft") { soft.draw(scene, land: land, sticker: nil, into: &out, bytesPerRow: w * 4) { _ in grey } }
+                    if i == 0 { time("meshes") { for x in scene.tiles where x.pick.id.z >= 6 { _ = TileMesh(x.pick.id, land) } } }
+                    if i == count - 1 { print("TIMING \(job.out) \(w)x\(h): \(scene.tiles.count) tiles, relief \(scene.relief), " + spent.sorted { $0.key < $1.key }.map { "\($0.key) \(String(format: "%.1f", $0.value / ($0.key == "meshes" ? 1 : Double(count))))" }.joined(separator: ", ") + " ms") }
+                }
+                continue
+            }
             print("JOB \(job.out): \(route.points.count) points, \(route.legs.count) legs \(board.models.prefix(8).map(\.rawValue)), \(board.duration) s, \(board.pins.count) pins")
             for t in job.times {
                 let time = t < 0 ? board.duration + t : t

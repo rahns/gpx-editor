@@ -66,6 +66,13 @@ final class TerrainMap: @unchecked Sendable {
         lock.withLock { places.map { p in find(p.0, p.1, z).map { Self.sample($0.1, $0.0, p.0, p.1) } ?? 0 } }
     }
 
+    /// Which tiles the shape of `t` is made from. The shape only changes when these do. It reaches a little past its own
+    /// edges, so they're looked up at the corners.
+    func sources(of t: TileID) -> [TileID?] {
+        let out = t.size / Double(TileMesh.grid), left = t.minX - out, right = t.minX + t.size + out, top = t.minY - out, bottom = t.minY + t.size + out
+        return lock.withLock { [(left, top), (right, top), (left, bottom), (right, bottom)].map { find($0.0, $0.1, t.z - 2)?.0 } }
+    }
+
     private func find(_ x: Double, _ y: Double, _ z: Int) -> (TileID, [Float])? {
         guard z >= Self.minZoom else { return nil }
         var level = min(z, Self.maxZoom)

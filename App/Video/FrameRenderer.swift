@@ -79,7 +79,7 @@ final class FrameRenderer {
     }
 
     private struct Shape {
-        let version: Int
+        let sources: [TileID?]
         let corners: MTLBuffer
     }
 
@@ -155,6 +155,21 @@ final class FrameRenderer {
         self.plain = plain
     }
 
+    /// Another one to draw with at the same time. Quick to make: it shares everything that doesn't change.
+    init(like other: FrameRenderer) {
+        device = other.device
+        queue = other.queue
+        colorPipeline = other.colorPipeline
+        tilePipeline = other.tilePipeline
+        stickerPipeline = other.stickerPipeline
+        ignoreDepth = other.ignoreDepth
+        readDepth = other.readDepth
+        writeDepth = other.writeDepth
+        flatCorners = other.flatCorners
+        flatIndices = other.flatIndices
+        plain = other.plain
+    }
+
     /// Draws into `buffer` (32-bit BGRA). `picture` gives a tile's texture.
     func draw(_ scene: FrameScene, land: TerrainMap, font: VideoSettings.Font, sticker: MTLTexture?, into buffer: CVPixelBuffer, picture: (TileID) -> MTLTexture?) throws {
         let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
@@ -181,7 +196,6 @@ final class FrameRenderer {
 
         encoder.setRenderPipelineState(tilePipeline)
         encoder.setDepthStencilState(writeDepth)
-        let version = land.version
         for tile in scene.tiles {
             let (texture, part) = find(tile.pick.id, picture)
             var info = TileInfo(a: tile.matrix.0, b: tile.matrix.1, c: tile.matrix.2, d: tile.matrix.3,
@@ -191,10 +205,10 @@ final class FrameRenderer {
             encoder.setVertexBytes(&info, length: MemoryLayout<TileInfo>.stride, index: 1)
             encoder.setFragmentBytes(&info, length: MemoryLayout<TileInfo>.stride, index: 1)
             encoder.setFragmentTexture(texture, index: 0)
-            if scene.relief > 0, tile.pick.id.z >= TerrainMap.minZoom + 2, let shape = hill(tile.pick.id, land, version), let hillIndices {
+            if scene.relief > 0, tile.pick.id.z >= TerrainMap.minZoom + 2, let shape = hill(tile.pick.id, land), let hillIndices {
                 encoder.setVertexBuffer(shape, offset: 0, index: 0)
                 encoder.drawIndexedPrimitives(type: .triangle, indexCount: hillCount, indexType: .uint16, indexBuffer: hillIndices, indexBufferOffset: 0)
-            } else if scene.isRound, let shape = hill(tile.pick.id, nil, -1), let roundIndices {
+            } else if scene.isRound, let shape = hill(tile.pick.id, nil), let roundIndices {
                 encoder.setVertexBuffer(shape, offset: 0, index: 0)
                 encoder.drawIndexedPrimitives(type: .triangle, indexCount: roundCount, indexType: .uint16, indexBuffer: roundIndices, indexBufferOffset: 0)
             } else {
@@ -270,8 +284,9 @@ final class FrameRenderer {
     }
 
     /// The tile's shape: with hills, or level (for the ball) without `land`.
-    private func hill(_ id: TileID, _ land: TerrainMap?, _ version: Int) -> MTLBuffer? {
-        if let h = hills[id], h.version == version { return h.corners }
+    private func hill(_ id: TileID, _ land: TerrainMap?) -> MTLBuffer? {
+        let sources = land?.sources(of: id) ?? []
+        if let h = hills[id], h.sources == sources { return h.corners }
         if hills.count > 300 { hills = [:] }
         let mesh = land.map { TileMesh(id, $0) } ?? TileMesh(round: id)
         if land == nil {
@@ -284,7 +299,7 @@ final class FrameRenderer {
             hillCount = mesh.triangles.count
         }
         guard let corners = device.makeBuffer(bytes: mesh.corners, length: mesh.corners.count * MemoryLayout<TileMesh.Corner>.stride, options: .storageModeShared) else { return nil }
-        hills[id] = Shape(version: version, corners: corners)
+        hills[id] = Shape(sources: sources, corners: corners)
         return corners
     }
 
