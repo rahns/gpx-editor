@@ -24,10 +24,8 @@ file is never changed.
 
 A live preview shows every change, including edits made to the points, and can fill the screen. Every change can be undone.
 
-**Quality:** As in Preview, the default, is faster but lower quality: 540p, 24 frames per second and rougher maps. Online, it
-first spends up to a minute or so getting maps that are missing; offline, it uses whatever is on the phone.
-Full Quality takes longer but looks better: it has the
-chosen resolution and 30 or 60 frames per second, and fetches every bit of map before it starts.
+**Without a connection** a video can still be made, from the best maps already on the phone: those from earlier videos or from
+the preview. It's less sharp where they're missing.
 
 **Making the video in the background:** the map loads first, with the app open, because iOS only gives out map pictures while
 an app is on the screen. After that other apps can be used. On iOS 26 the video carries on until it's done, with its progress in
@@ -43,6 +41,7 @@ The GPX file stays on the phone. To draw the map, the app asks Apple for map pic
 [AWS Open Data](https://registry.opendata.aws/terrain-tiles/) for terrain heights (also for the elevation profile of a file without
 elevations), so both see which areas are shown.
 Wi‑Fi Only stops these downloads on mobile data and hotspots; without it, making a video there asks first.
+The [privacy policy](PRIVACY.md) is also in the app, under About.
 
 ## Limits
 

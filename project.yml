@@ -9,7 +9,7 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "0.5.3"
+    MARKETING_VERSION: "0.6.0"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "1"
@@ -21,6 +21,8 @@ targets:
     sources:
       - path: App
       - path: Shared
+      - path: PRIVACY.md
+        buildPhase: resources
       # The engine is compiled into the app itself, the same way Foundry builds it.
       - path: Core/Sources/GPXCore
     dependencies:

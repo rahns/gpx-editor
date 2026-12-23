@@ -374,17 +374,8 @@ final class LandLoader: @unchecked Sendable {
         }
     }
 
-    /// Gets what it can within this time, and gives up on the rest.
-    @MainActor func load(_ ids: Set<TileID>, within seconds: Double) async {
-        notKept = []
-        await fetchKept(ids)
-        let missing = ids.filter { !land.has($0) }
-        guard !missing.isEmpty, !Connection.shared.cannotLoad else { return }
-        let started = missing.map { task($0) }, end = Date() + seconds
-        while Date() < end, !Task.isCancelled, missing.contains(where: { tasks[$0] != nil }) { try? await Task.sleep(for: .milliseconds(50)) }
-        for t in started { t.cancel() }
-        notKept = []
-    }
+    /// Looks again for what wasn't on the phone before.
+    @MainActor func forgetMisses() { notKept = [] }
 
     @MainActor private func task(_ id: TileID) -> Task<Void, Error> {
         if let t = tasks[id] { return t }

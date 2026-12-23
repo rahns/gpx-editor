@@ -75,7 +75,9 @@ enum VideoExporter {
         let fps = source.settings.fps, total = pieces.reduce(0) { $0 + frames($1, fps) }
         var urls: [URL] = []
         do {
-            if source.settings.previewMap { try await loadSome(source, studio, pieces, total, progress) } else { try await loadMaps(source, studio, pieces, total, progress) }
+            await studio.lands.forgetMisses()
+            if await !makesDo() { try await loadMaps(source, studio, pieces, total, progress) }
+            if await makesDo() { try await checkKept(source, studio, pieces, total, progress) }
             clock.drawing()
             var before = 0
             for (i, piece) in pieces.enumerated() {
@@ -112,73 +114,32 @@ enum VideoExporter {
         return urls
     }
 
-    /// How many seconds a fast video may spend on getting sharper maps.
-    private static let patience = 60.0
+    @MainActor private static func makesDo() -> Bool { Connection.shared.makesDo }
 
-    /// For a video with the map as the preview has it: fetches what's missing if that's possible, and otherwise makes do with
-    /// what's on the phone. Never waits for a connection.
-    private static func loadSome(_ source: FrameSource, _ studio: Studio, _ pieces: [Piece], _ total: Int, _ progress: @escaping @MainActor @Sendable (Progress) -> Void) async throws {
-        let fps = source.settings.fps, maker = source.maker, maps = studio.maps, before = MapCache.shared.added
-        func key(_ id: TileID) -> MapPictures.Key { .init(look: source.look, id: id) }
-        var done = 0, seen: Set<TileID> = [], shown: [TileID] = [], hills: Set<TileID> = []
+    /// Without a connection, the best pictures on the phone are used, whether from the preview or an earlier video. Makes sure
+    /// there are enough of them.
+    private static func checkKept(_ source: FrameSource, _ studio: Studio, _ pieces: [Piece], _ total: Int, _ progress: @escaping @MainActor @Sendable (Progress) -> Void) async throws {
+        let fps = source.settings.fps, maker = source.maker
+        var done = 0, seen: Set<TileID> = [], bare = 0
         for piece in pieces {
             let count = frames(piece, fps)
             for from in stride(from: 0, to: count, by: fps) {
                 try Task.checkCancellation()
-                // A few moments per second find nearly everything. What slips through gets a rougher picture.
+                // A few moments per second find nearly everything.
                 for i in stride(from: from, to: min(from + fps, count), by: max(fps / 6, 1)) {
-                    let t = time(i, piece, maker, fps)
-                    hills.formUnion(maker.landNeeded(at: t))
-                    for id in maker.tilesNeeded(at: t) where seen.insert(id).inserted { shown.append(id) }
+                    for id in maker.tilesNeeded(at: time(i, piece, maker, fps)) where seen.insert(id).inserted {
+                        if studio.maps.nearest(.init(look: source.look, id: id)) == nil { bare += 1 }
+                    }
                 }
                 done += min(fps, count - from)
-                // Looking through the video is quick; fetching is what takes the time.
-                await progress(Progress(step: 0.1 * Double(done) / Double(total)))
+                await progress(Progress(step: Double(done) / Double(total)))
             }
         }
-        // The land is flat where its heights don't come soon, as in the preview.
-        await studio.lands.load(hills, within: 20)
-        try Task.checkCancellation()
-        // Where there's nothing at all, one rough picture does for sixteen sharp ones. With those, the video can be made.
-        var asked: Set<TileID> = []
-        let rough = shown.filter { id in maps.nearest(key(id)).map { id.z - $0.id.z > 3 } ?? true }
-            .map { $0.ancestor(max($0.z - 2, TilePicker.minZoom)) }.filter { asked.insert($0).inserted }.map(key)
-        // Then the sharp ones, for as long as that's worth it. The rough ones stand in for the rest.
-        let sharp = shown.filter { !asked.contains($0) }.map(key).filter { !maps.isStored($0) }
-        let missing = rough + sharp, began = Clock.now
-        /// By the pictures or by the time that's left, whichever is further.
-        @Sendable func part(_ n: Int) -> Double {
-            let time = n < rough.count ? 0 : min((Clock.now - began) / patience, 1)
-            return 0.1 + 0.9 * max(Double(n) / Double(max(missing.count, 1)), time)
-        }
-        var got = 0, troubles = 0
-        while got < missing.count, troubles < 3, await !MainActor.run(body: { Connection.shared.cannotLoad }) {
-            try Task.checkCancellation()
-            if got >= rough.count, Clock.now - began > patience { break }
-            if await MainActor.run(body: { BackgroundWork.shared.isAway }) {
-                // Maps only load on the screen, but the sharp ones can be done without.
-                if got >= rough.count { break }
-                try await comeBack("Part of the map still had to be loaded.", Progress(step: part(got), waits: true), progress)
-            }
-            let end = got < rough.count ? min(got + 40, rough.count) : min(got + 24, missing.count)
-            let batch = Array(missing[got..<end]), sofar = got, needed = got < rough.count
-            var last = -1
-            do {
-                try await maps.store(batch, patient: false, enough: { !needed && (BackgroundWork.shared.isAway || Clock.now - began > patience) }) { left in
-                    guard left != last else { return }
-                    last = left
-                    let n = sofar + batch.count - left, loaded = MapCache.shared.added - before
-                    let each = Double(loaded + 10 * 400_000) / Double(n + 10)
-                    progress(Progress(step: part(n), loaded: loaded, expected: loaded + Int(each * Double(missing.count - n))))
-                }
-            } catch is MapPictures.Trouble { troubles += 1 }
-            got += batch.count
-        }
-        let bare = shown.filter { maps.nearest(key($0)) == nil }.count
-        if bare * 50 > shown.count { throw Trouble.noMap }
+        if bare * 50 > seen.count { throw Trouble.noMap }
         await progress(Progress(step: 1))
     }
 
+    /// Fetches the whole map. Stops early when the person would rather go on with what's on the phone.
     private static func loadMaps(_ source: FrameSource, _ studio: Studio, _ pieces: [Piece], _ total: Int, _ progress: @escaping @MainActor @Sendable (Progress) -> Void) async throws {
         let fps = source.settings.fps, maker = source.maker, maps = studio.maps
         var done = 0, seen: Set<TileID> = []
@@ -207,7 +168,8 @@ enum VideoExporter {
                 let times = (from..<min(from + fps, count)).map { time($0, piece, maker, fps) }
                 let part = Double(done) / Double(total)
                 await progress(now(part, got, 0))
-                try await hills(times.reduce(into: Set<TileID>()) { $0.formUnion(maker.landNeeded(at: $1)) }, studio) { await progress(now(part, got, 0, waits: $0)) }
+                try await hills(times.reduce(into: Set<TileID>()) { $0.formUnion(maker.landNeeded(at: $1)) }, studio, patient: true) { await progress(now(part, got, 0, waits: $0)) }
+                if await makesDo() { return }
                 var wanted: [MapPictures.Key] = []
                 for t in times {
                     for id in maker.tilesNeeded(at: t) {
@@ -219,11 +181,21 @@ enum VideoExporter {
                     if await MainActor.run(body: { BackgroundWork.shared.isAway }) { try await comeBack("Part of the map still had to be loaded.", now(part, got, keys.count, waits: true), progress) }
                     let sofar = got
                     var last = -1
-                    try await maps.store(keys) { left in
-                        guard left != last else { return }
-                        last = left
-                        progress(now(part, sofar + keys.count - left, left))
+                    while true {
+                        do {
+                            try await maps.store(keys, enough: { Connection.shared.makesDo }) { left in
+                                guard left != last else { return }
+                                last = left
+                                progress(now(part, sofar + keys.count - left, left))
+                            }
+                            break
+                        } catch let error as MapPictures.Trouble {
+                            // Offline: goes on where it was once there's a connection again.
+                            guard await MainActor.run(body: { Connection.shared.cannotLoad }) else { throw error }
+                            try await Connection.shared.waitUntilBack()
+                        }
                     }
+                    if await makesDo() { return }
                     got += keys.count
                 }
                 done += times.count
@@ -253,19 +225,21 @@ enum VideoExporter {
         return s.isEmpty ? "Reel" : String(s.prefix(80))
     }
 
-    /// Waits while downloading isn't allowed or doesn't work from the background, instead of giving up.
-    @MainActor private static func hills(_ ids: Set<TileID>, _ studio: Studio, _ waiting: (Bool) async -> Void) async throws {
+    /// Waits while there's no connection or it doesn't work from the background, instead of giving up. When not `patient`, it does
+    /// without a connection.
+    @MainActor private static func hills(_ ids: Set<TileID>, _ studio: Studio, patient: Bool, _ waiting: (Bool) async -> Void) async throws {
         while true {
             let away = BackgroundWork.shared.isAway
             do { return try await studio.lands.load(ids) } catch {
                 try Task.checkCancellation()
-                guard Connection.shared.isBlocked || away else { throw error }
+                if Connection.shared.makesDo || !patient && Connection.shared.cannotLoad { return await studio.lands.loadKept(ids) }
+                guard Connection.shared.cannotLoad || away else { throw error }
                 if BackgroundWork.shared.isAway {
                     await waiting(true)
                     try await BackgroundWork.shared.waitUntilOpen("The 3D landscape couldn't be loaded.")
                     await waiting(false)
                 }
-                try await Connection.shared.waitUntilAllowed()
+                try await Connection.shared.waitUntilBack()
             }
         }
     }
@@ -410,8 +384,10 @@ enum VideoExporter {
     private static func paint(_ i: Int, _ piece: Piece, _ source: FrameSource, _ studio: Studio, _ brush: Brush, _ canvas: Canvas, _ clock: Clock,
                               _ step: @escaping @Sendable (Int, Bool) async -> Void) async throws {
         let s = source.settings, land = studio.lands.land, maps = studio.maps, maker = source.maker, look = source.look, buffer = canvas.buffer
-        let t = time(i, piece, maker, s.fps), rough = s.previewMap
-        /// The pictures to draw these tiles with: their own or, with the preview's map, the nearest there is.
+        let t = time(i, piece, maker, s.fps)
+        /// Lost connections don't stop the drawing.
+        var rough: Bool { Connection.isWithout }
+        /// The pictures to draw these tiles with: their own or, without a connection, the sharpest there are.
         func pictures(_ ids: [TileID]) -> [MapPictures.Key] {
             let own = ids.map { MapPictures.Key(look: look, id: $0) }
             var seen: Set<MapPictures.Key> = []
@@ -427,7 +403,7 @@ enum VideoExporter {
             Task { if rough { await studio.lands.loadKept(hills) } else { await studio.lands.loadWhatThereIs(hills) } }
         }
         var began = Clock.now
-        if rough { await studio.lands.loadKept(maker.landNeeded(at: t)) } else { try await hills(maker.landNeeded(at: t), studio) { await step(i, $0) } }
+        if rough { await studio.lands.loadKept(maker.landNeeded(at: t)) } else { try await hills(maker.landNeeded(at: t), studio, patient: false) { await step(i, $0) } }
         clock.add(.map, since: began)
         began = Clock.now
         let scene = maker.scene(at: t), tiles = scene.tiles.map(\.pick.id)
@@ -446,7 +422,7 @@ enum VideoExporter {
                 func inHand() -> [TileID: MTLTexture] { Dictionary(keys.compactMap { k in maps.picture(k).map { (k.id, $0) } }) { a, _ in a } }
                 var ready = inHand()
                 if ready.count < needed {
-                    do { try await maps.load(keys, patient: !rough) } catch let error as MapPictures.Trouble {
+                    do { try await maps.load(keys, patient: false) } catch let error as MapPictures.Trouble {
                         // A picture that was there turned out to be damaged: the next best one, then.
                         lost += 1
                         guard rough, lost < 4 else { throw error }
@@ -479,7 +455,7 @@ enum VideoExporter {
                     return
                 }
                 // iOS cleared some of the map away: it has to be fetched again, on the screen.
-                if !away { try await maps.store(keys); continue }
+                if !away { try await maps.store(keys, patient: false); continue }
                 await step(i, true)
                 try await BackgroundWork.shared.waitUntilOpen("Part of the map was no longer on the phone.")
             } else {

@@ -492,31 +492,27 @@ struct StudioOptions: View {
     }
 
     @ViewBuilder private var format: some View {
-        MapDetailSection(studio: studio)
         Section {
             pick("Shape", \.aspect)
-            // The fast kind has a size and speed of its own.
-            if !s.previewMap {
-                Picker("Resolution", selection: $studio.settings.resolution) {
-                    Text("720p").tag(720)
-                    Text("1080p").tag(1080)
-                    Text("1440p").tag(1440)
-                    Text("4K").tag(2160)
+            Picker("Resolution", selection: $studio.settings.resolution) {
+                Text("720p").tag(720)
+                Text("1080p").tag(1080)
+                Text("1440p").tag(1440)
+                Text("4K").tag(2160)
+            }
+            LabeledContent("Frames per Second") {
+                Picker("Frames per Second", selection: $studio.settings.fps) {
+                    Text("30").tag(30)
+                    Text("60").tag(60)
                 }
-                LabeledContent("Frames per Second") {
-                    Picker("Frames per Second", selection: $studio.settings.fps) {
-                        Text("30").tag(30)
-                        Text("60").tag(60)
-                    }
-                    .pickerStyle(.segmented).labelsHidden().frame(width: 130)
-                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 130)
             }
             Picker("File Type", selection: $studio.settings.hevc) {
                 Text("HEVC, Smaller").tag(true)
                 Text("H.264, Works Everywhere").tag(false)
             }
             if s.aspect.ratio < 0.7 { toggle("Keep Text Clear of App Buttons", \.clearOfButtons) }
-        } footer: { if !s.previewMap { Text("Instagram shows reels at 1080p and 30 frames per second.") } }
+        } footer: { Text("Instagram shows reels at 1080p and 30 frames per second.") }
     }
 }
 
@@ -586,25 +582,6 @@ private struct PointNameField: View {
         guard text != point.name ?? "" else { return }
         studio.rename(point, text)
         if text.trimmingCharacters(in: .whitespaces).isEmpty { text = point.fileName ?? "" }
-    }
-}
-
-/// Whether a video is made quickly or as well as possible.
-struct MapDetailSection: View {
-    @ObservedObject var studio: StudioModel
-
-    var body: some View {
-        Section {
-            Picker("Quality", selection: $studio.settings.previewMap) {
-                Text("As in Preview").tag(true)
-                Text("Full Quality").tag(false)
-            }
-        } footer: {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("**As in Preview** is faster, but lower quality: 540p, 24 frames per second and rougher maps. When you're online, it spends up to a minute or so getting missing maps. It works offline too.")
-                Text("**Full Quality** takes longer, but is higher quality: up to 4K and 60 frames per second, with every bit of map fetched first. Best for the video you'll post.")
-            }
-        }
     }
 }
 

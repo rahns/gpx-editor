@@ -72,8 +72,6 @@ struct VideoSettings: Codable, Equatable, Sendable {
     var resolution = 1080
     var fps = 30
     var hevc = true
-    /// Draws videos with the map as the preview has it, instead of fetching every last detail first.
-    var previewMap = true
 
     // Map
     var mapStyle = MapStyle.satellite
@@ -185,18 +183,6 @@ struct VideoSettings: Codable, Equatable, Sendable {
     var miles = false
     /// Keeps text away from where Instagram, TikTok and YouTube put their buttons.
     var clearOfButtons = true
-
-    /// The short side of the preview, and of a video that's made as quickly.
-    static let previewSide = 540
-
-    /// As the video is really made: the fast kind has the preview's size, and fewer frames.
-    var asMade: VideoSettings {
-        guard previewMap else { return self }
-        var s = self
-        s.resolution = Self.previewSide
-        s.fps = 24
-        return s
-    }
 
     /// Even numbers, as video encoders need.
     var pixelSize: (width: Int, height: Int) { size(shortSide: resolution) }

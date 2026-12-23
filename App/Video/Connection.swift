@@ -22,6 +22,28 @@ final class Connection: ObservableObject {
     @Published private(set) var exporting = false
     @Published private(set) var agreed = false
 
+    /// The video being made does without what isn't on the phone. Settled when it starts, or by the person when the connection is lost.
+    @Published private(set) var makesDo = false { didSet { note() } }
+
+    /// The same as `makesDo || cannotLoad`, for those drawing the frames, who can't wait for the main thread every time.
+    private final class Known: @unchecked Sendable {
+        let lock = NSLock()
+        var without = false
+    }
+    nonisolated private static let known = Known()
+    nonisolated static var isWithout: Bool {
+        known.lock.lock()
+        defer { known.lock.unlock() }
+        return known.without
+    }
+
+    private func note() {
+        let v = makesDo || cannotLoad
+        Self.known.lock.lock()
+        Self.known.without = v
+        Self.known.lock.unlock()
+    }
+
     /// Called when downloading stops being allowed, or is allowed again.
     var changed: (() -> Void)?
 
@@ -55,6 +77,7 @@ final class Connection: ObservableObject {
     }
 
     private func check() {
+        note()
         guard isBlocked != wasBlocked else { return }
         wasBlocked = isBlocked
         changed?()
@@ -65,10 +88,12 @@ final class Connection: ObservableObject {
         exporting = true
         agreed = isMetered && mobileData
         check()
+        makesDo = cannotLoad
     }
 
     func endExport() {
         exporting = false
+        makesDo = false
         agreed = false
         check()
     }
@@ -78,7 +103,11 @@ final class Connection: ObservableObject {
         check()
     }
 
-    func waitUntilAllowed() async throws {
-        while isBlocked { try await Task.sleep(for: .milliseconds(400)) }
+    /// Goes on with the maps on the phone.
+    func makeDo() { makesDo = true }
+
+    /// Until something can be downloaded again, or isn't wanted any more.
+    func waitUntilBack() async throws {
+        while cannotLoad, !makesDo { try await Task.sleep(for: .milliseconds(400)) }
     }
 }

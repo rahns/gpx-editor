@@ -289,7 +289,7 @@ struct MakeVideoView: View {
         }
         .alert("You're on Mobile Data", isPresented: $warning) {
             Button("Continue") { studio.make(inClips: inClips, mobileData: true) }
-            if studio.settings.previewMap { Button("Only Use Maps on This Phone") { studio.make(inClips: inClips, mobileData: false) } }
+            Button("Only Use Maps on This Phone") { studio.make(inClips: inClips, mobileData: false) }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Making a video can download a lot of map pictures. On mobile data or a hotspot, that can use up your allowance or cost extra.")
@@ -306,9 +306,6 @@ struct MakeVideoView: View {
         if connection.isMetered, !connection.wifiOnly { warning = true } else { studio.make(inClips: inClips, mobileData: false) }
     }
 
-    /// Without a full-quality map, a video can be made with what there is.
-    private var stuck: Bool { !studio.settings.previewMap && connection.cannotLoad }
-
     @ViewBuilder private var content: some View {
         switch studio.making {
         case .no: start
@@ -318,13 +315,13 @@ struct MakeVideoView: View {
             ContentUnavailableView {
                 Label("The Video Wasn't Made", systemImage: "exclamationmark.triangle")
             } description: { Text(why) } actions: {
-                Button("Try Again", action: begin).buttonStyle(.borderedProminent).disabled(stuck)
+                Button("Try Again", action: begin).buttonStyle(.borderedProminent)
             }
         }
     }
 
     private var start: some View {
-        let s = studio.settings.asMade, size = s.pixelSize, clips = studio.board?.clips.count ?? 1
+        let s = studio.settings, size = s.pixelSize, clips = studio.board?.clips.count ?? 1
         return Form {
             Section {
                 Picker("Save as", selection: $inClips) {
@@ -341,17 +338,16 @@ struct MakeVideoView: View {
                 LabeledContent("Size", value: "\(size.width) × \(size.height)")
                 LabeledContent("Frames per Second", value: "\(s.fps)")
             }
-            MapDetailSection(studio: studio)
             Section {
                 Toggle("Wi‑Fi Only", isOn: $connection.wifiOnly)
             } footer: {
                 if connection.isBlocked || connection.isOffline {
                     Text((connection.isOffline ? "The phone is offline. " : "The phone isn't on Wi‑Fi. ")
-                        + (stuck ? "Connect it, or choose As in Preview to use the maps that are on the phone." : "The video uses the maps that are on the phone."))
+                        + "The video uses the best maps already on the phone, from the preview or earlier videos. Where they're missing, it's less sharp.")
                 } else { Text("Once the map has loaded, you can use other apps while the video is made.") }
             }
             Section {
-                Button { begin() } label: { Text("Start").font(.headline).frame(maxWidth: .infinity) }.disabled(stuck)
+                Button { begin() } label: { Text("Start").font(.headline).frame(maxWidth: .infinity) }
             }
         }
     }
@@ -366,9 +362,11 @@ struct MakeVideoView: View {
             Text(min(max(now.step, 0), 1), format: .percent.precision(.fractionLength(0))).font(.system(size: 52, weight: .bold, design: .rounded)).monospacedDigit()
             ProgressView(value: min(max(now.step, 0), 1)).padding(.horizontal, 40)
             Text(now.number).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-            if connection.isBlocked, !studio.settings.previewMap {
-                Label("Waiting for Wi‑Fi", systemImage: "wifi.slash").font(.subheadline.weight(.semibold))
-                if !connection.wifiOnly { Button("Use Mobile Data") { connection.agree() }.buttonStyle(.bordered) }
+            if now.stage == .loading, connection.cannotLoad, !connection.makesDo {
+                Label(connection.isOffline ? "Waiting for a Connection" : "Waiting for Wi‑Fi", systemImage: "wifi.slash").font(.subheadline.weight(.semibold))
+                if !connection.isOffline, !connection.wifiOnly { Button("Use Mobile Data") { connection.agree() }.buttonStyle(.bordered) }
+                Button("Use Maps on This Phone") { connection.makeDo() }.buttonStyle(.bordered)
+                Text("Where they're missing, the video is less sharp.").font(.subheadline).foregroundStyle(.secondary)
             } else {
                 Text(now.stage == .loading ? "Loading the map" : "Drawing the video").font(.subheadline.weight(.semibold))
                 if now.stage == .loading, let size = now.size {
@@ -423,9 +421,9 @@ struct AboutView: View {
                     FeedbackButton(studio: studio)
                     ShareAppButton()
                 } footer: { Text("Version \(Support.version)") }
-                Section("Your Files") {
-                    Text("GPX files, images and videos stay on this phone. Maps for the places in your route are requested from Apple and, with 3D landscape on, heights of the land from an open collection on Amazon's servers.")
-                }
+                Section {
+                    NavigationLink { PrivacyView() } label: { Label("Privacy Policy", systemImage: "hand.raised") }
+                } footer: { Text("GPX files, images and videos stay on this phone, unless you share them.") }
                 Section("Maps") { Text("Maps by Apple Maps. Borders, countries and place names by Natural Earth, which are rough near some borders and don't take sides on disputed ones.") }
                 Section("3D Landscape") {
                     Text("""
@@ -449,5 +447,41 @@ struct AboutView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
+    }
+}
+
+/// The privacy policy, from the same file that's published with the app.
+struct PrivacyView: View {
+    private struct Part: Identifiable {
+        let id: Int
+        var title = ""
+        var text: [String] = []
+    }
+
+    private static let parts: [Part] = {
+        guard let url = Bundle.main.url(forResource: "PRIVACY", withExtension: "md"), let all = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        var out = [Part(id: 0)]
+        for block in all.components(separatedBy: "\n\n") {
+            let block = block.trimmingCharacters(in: .whitespacesAndNewlines)
+            if block.hasPrefix("## ") {
+                out.append(Part(id: out.count, title: String(block.dropFirst(3))))
+            } else if !block.isEmpty, !block.hasPrefix("# ") {
+                out[out.count - 1].text.append(block.replacingOccurrences(of: "\n", with: " "))
+            }
+        }
+        return out
+    }()
+
+    var body: some View {
+        Form {
+            if Self.parts.isEmpty { Link("Read the Privacy Policy", destination: Support.privacy) }
+            ForEach(Self.parts) { part in
+                Section {
+                    ForEach(part.text, id: \.self) { Text(LocalizedStringKey($0)) }
+                } header: { if !part.title.isEmpty { Text(part.title) } }
+            }
+        }
+        .navigationTitle("Privacy Policy")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

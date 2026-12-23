@@ -8,6 +8,8 @@ enum Support {
     /// Where the app can be had. Change this to the App Store page once there is one.
     static let link = URL(string: "https://github.com/rahns/gpx-editor")!
 
+    static let privacy = URL(string: "https://github.com/rahns/gpx-editor/blob/main/PRIVACY.md")!
+
     static var version: String {
         let info = Bundle.main.infoDictionary
         return info?["CFBundleShortVersionString"] as? String ?? "?"
@@ -18,7 +20,7 @@ enum Support {
         var lines = ["", "", "", "GPX to Reel \(version), iOS \(UIDevice.current.systemVersion), \(model)"]
         if let board = studio.board {
             let s = board.settings, r = board.route
-            lines.append("\(r.points.count) points, \(r.legs.count) stretches, \(Int(board.duration)) s, \(s.aspect.rawValue) \(s.asMade.resolution)p \(s.asMade.fps) fps, \(s.mapStyle.rawValue)\(s.terrain ? ", 3D landscape" : "")\(s.globe ? "" : ", flat")")
+            lines.append("\(r.points.count) points, \(r.legs.count) stretches, \(Int(board.duration)) s, \(s.aspect.rawValue) \(s.resolution)p \(s.fps) fps, \(s.mapStyle.rawValue)\(s.terrain ? ", 3D landscape" : "")\(s.globe ? "" : ", flat")")
         }
         return lines.joined(separator: "\n")
     }
