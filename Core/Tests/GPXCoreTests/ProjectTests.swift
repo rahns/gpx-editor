@@ -177,6 +177,17 @@ final class LogoTests: XCTestCase {
 }
 
 final class DrawingTests: XCTestCase {
+    func testFastVideosAreLikeThePreview() {
+        var s = VideoSettings()
+        s.resolution = 2160
+        s.fps = 60
+        s.previewMap = true
+        XCTAssertEqual(s.asMade.pixelSize.width, VideoSettings.previewSide)
+        XCTAssertEqual(s.asMade.fps, 24)
+        s.previewMap = false
+        XCTAssertEqual(s.asMade, s)
+    }
+
     /// The surface's directions, worked out, are those one gets by trying places next to it.
     func testAxesFollowTheSurface() {
         for width in [Geo.world / 2, Geo.world / 60, Geo.world / 300, Geo.world / 5000] {

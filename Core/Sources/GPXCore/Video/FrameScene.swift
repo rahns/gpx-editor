@@ -73,11 +73,12 @@ struct FrameMaker: Sendable {
     }
 
     /// Always as for a 1080 video, so labels on the map come out the same in the preview. Plain pictures from above
-    /// have no labels, and get sharper with the resolution when a full-quality map is asked for.
+    /// have no labels, and get sharper with the resolution when a full-quality map is asked for. The fast kind of video
+    /// makes do with a quarter of the pictures, which still suits its size.
     private var detail: Double {
         let short = min(width, height)
         let reference = s.mapStyle == .satellite && !s.previewMap ? max(1080, Double(s.resolution)) : 1080
-        return 1024 * 1.2 * short / reference
+        return 1024 * 1.2 * short / reference * (s.previewMap ? 2 : 1)
     }
 
     /// Hills are worth fetching when there are no more than some hundred kilometres in view.

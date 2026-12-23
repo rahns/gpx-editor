@@ -117,23 +117,30 @@ enum VideoExporter {
     private static func loadSome(_ source: FrameSource, _ studio: Studio, _ pieces: [Piece], _ total: Int, _ progress: @escaping @MainActor @Sendable (Progress) -> Void) async throws {
         let fps = source.settings.fps, maker = source.maker, maps = studio.maps, before = MapCache.shared.added
         func key(_ id: TileID) -> MapPictures.Key { .init(look: source.look, id: id) }
-        var done = 0, seen: Set<TileID> = [], shown: [TileID] = []
+        var done = 0, seen: Set<TileID> = [], shown: [TileID] = [], hills: Set<TileID> = []
         for piece in pieces {
             let count = frames(piece, fps)
             for from in stride(from: 0, to: count, by: fps) {
                 try Task.checkCancellation()
-                let times = stride(from: from, to: min(from + fps, count), by: max(fps / 30, 1)).map { time($0, piece, maker, fps) }
-                await studio.lands.loadWhatThereIs(times.reduce(into: Set<TileID>()) { $0.formUnion(maker.landNeeded(at: $1)) })
-                for t in times { for id in maker.tilesNeeded(at: t) where seen.insert(id).inserted { shown.append(id) } }
+                // A few moments per second find nearly everything. What slips through gets a rougher picture.
+                for i in stride(from: from, to: min(from + fps, count), by: max(fps / 6, 1)) {
+                    let t = time(i, piece, maker, fps)
+                    hills.formUnion(maker.landNeeded(at: t))
+                    for id in maker.tilesNeeded(at: t) where seen.insert(id).inserted { shown.append(id) }
+                }
                 done += min(fps, count - from)
                 // Looking through the video is quick; fetching is what takes the time.
                 await progress(Progress(step: 0.1 * Double(done) / Double(total)))
             }
         }
+        // The land is flat where its heights don't come soon, as in the preview.
+        await studio.lands.load(hills, within: 6)
+        try Task.checkCancellation()
         // As in the preview, a rougher picture stands in where the sharp one was never loaded. So a video that was watched in the
-        // preview starts right away; only what has nothing of the kind is fetched.
-        func hasStandIn(_ id: TileID) -> Bool { maps.nearest(key(id)).map { id.z - $0.id.z <= 2 } ?? false }
-        let missing = shown.filter { !hasStandIn($0) }.map(key)
+        // preview starts right away. Where there's nothing of the kind, one rough picture does for sixteen sharp ones.
+        var asked: Set<TileID> = []
+        let missing = shown.filter { id in maps.nearest(key(id)).map { id.z - $0.id.z > 3 } ?? true }
+            .map { $0.ancestor(max($0.z - 2, TilePicker.minZoom)) }.filter { asked.insert($0).inserted }.map(key)
         var got = 0, troubles = 0
         while got < missing.count, troubles < 3, await !MainActor.run(body: { Connection.shared.cannotLoad }) {
             try Task.checkCancellation()
@@ -403,10 +410,10 @@ enum VideoExporter {
             let wishes = pictures(Array(ahead.flatMap { maker.tilesNeeded(at: $0) }.filter { seen.insert($0).inserted }.prefix(40)))
             let hills = ahead.reduce(into: Set<TileID>()) { $0.formUnion(maker.landNeeded(at: $1)) }
             await MainActor.run { maps.wish(for: BackgroundWork.shared.isAway ? [] : wishes) }
-            Task { await studio.lands.loadWhatThereIs(hills) }
+            Task { if rough { await studio.lands.loadKept(hills) } else { await studio.lands.loadWhatThereIs(hills) } }
         }
         var began = Clock.now
-        if rough { await studio.lands.loadWhatThereIs(maker.landNeeded(at: t)) } else { try await hills(maker.landNeeded(at: t), studio) { await step(i, $0) } }
+        if rough { await studio.lands.loadKept(maker.landNeeded(at: t)) } else { try await hills(maker.landNeeded(at: t), studio) { await step(i, $0) } }
         clock.add(.map, since: began)
         began = Clock.now
         let scene = maker.scene(at: t), tiles = scene.tiles.map(\.pick.id)

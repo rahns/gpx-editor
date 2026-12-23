@@ -314,7 +314,7 @@ final class StudioModel: ObservableObject {
         }
     }
 
-    private func showBoard() { engine?.show(board.flatMap { source($0, shortSide: isFull ? 1080 : 540) }) }
+    private func showBoard() { engine?.show(board.flatMap { source($0, shortSide: isFull && !$0.settings.previewMap ? 1080 : VideoSettings.previewSide) }) }
 
     private func source(_ board: Storyboard, shortSide: Int) -> FrameSource? {
         studio?.source(board, shortSide: shortSide, sticker: board.settings.marker == .image ? ownImage : nil)
@@ -430,7 +430,7 @@ final class StudioModel: ObservableObject {
         making = .working(.init())
         Connection.shared.startExport(mobileData: mobileData)
         UIApplication.shared.isIdleTimerDisabled = true
-        let s = settings, c = choices, j = journey, h = heights, name = s.title.isEmpty ? (fileName as NSString).deletingPathExtension : s.title
+        let s = settings.asMade, c = choices, j = journey, h = heights, name = s.title.isEmpty ? (fileName as NSString).deletingPathExtension : s.title
         BackgroundWork.shared.begin(name.isEmpty ? "GPX to Reel" : name)
         makeTask = Task {
             do {

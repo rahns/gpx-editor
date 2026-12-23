@@ -336,6 +336,7 @@ final class LandLoader: @unchecked Sendable {
     let land = TerrainMap()
     @MainActor private var tasks: [TileID: Task<Void, Error>] = [:]
     @MainActor private var missed: [TileID: Date] = [:]
+    @MainActor private var notKept: Set<TileID> = []
     private let session: URLSession = {
         let c = URLSessionConfiguration.default
         c.urlCache = MapCache.shared.heights
@@ -362,6 +363,29 @@ final class LandLoader: @unchecked Sendable {
         }
     }
 
+    /// Only what's on the phone, so there's never a wait for the network.
+    func loadKept(_ ids: Set<TileID>) async {
+        if !ids.allSatisfy(land.has) { await fetchKept(ids) }
+    }
+
+    @MainActor private func fetchKept(_ ids: Set<TileID>) async {
+        for id in ids where !land.has(id) && !notKept.contains(id) {
+            if let heights = try? await Self.fetch(id, session, metered: false, tries: 1, kept: true) { land.add(id, heights) } else { notKept.insert(id) }
+        }
+    }
+
+    /// Gets what it can within this time, and gives up on the rest.
+    @MainActor func load(_ ids: Set<TileID>, within seconds: Double) async {
+        notKept = []
+        await fetchKept(ids)
+        let missing = ids.filter { !land.has($0) }
+        guard !missing.isEmpty, !Connection.shared.cannotLoad else { return }
+        let started = missing.map { task($0) }, end = Date() + seconds
+        while Date() < end, !Task.isCancelled, missing.contains(where: { tasks[$0] != nil }) { try? await Task.sleep(for: .milliseconds(50)) }
+        for t in started { t.cancel() }
+        notKept = []
+    }
+
     @MainActor private func task(_ id: TileID) -> Task<Void, Error> {
         if let t = tasks[id] { return t }
         let metered = Connection.shared.allowsMetered, tries = Connection.shared.cannotLoad ? 1 : 3
@@ -374,10 +398,10 @@ final class LandLoader: @unchecked Sendable {
         return t
     }
 
-    private static func fetch(_ id: TileID, _ session: URLSession, metered: Bool, tries: Int) async throws -> [Float] {
+    private static func fetch(_ id: TileID, _ session: URLSession, metered: Bool, tries: Int, kept: Bool = false) async throws -> [Float] {
         guard let url = URL(string: "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/\(id.z)/\(id.x)/\(id.y).png") else { throw Trouble.unavailable }
         // Heights that are kept on the phone still come from there.
-        var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 20)
+        var request = URLRequest(url: url, cachePolicy: kept ? .returnCacheDataDontLoad : .returnCacheDataElseLoad, timeoutInterval: 20)
         request.allowsExpensiveNetworkAccess = metered
         request.allowsCellularAccess = metered
         for attempt in 0..<tries {

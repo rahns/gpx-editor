@@ -324,7 +324,7 @@ struct MakeVideoView: View {
     }
 
     private var start: some View {
-        let s = studio.settings, size = s.pixelSize, clips = studio.board?.clips.count ?? 1
+        let s = studio.settings.asMade, size = s.pixelSize, clips = studio.board?.clips.count ?? 1
         return Form {
             Section {
                 Picker("Save as", selection: $inClips) {
@@ -347,7 +347,7 @@ struct MakeVideoView: View {
             } footer: {
                 if connection.isBlocked || connection.isOffline {
                     Text((connection.isOffline ? "The phone is offline. " : "The phone isn't on Wi‑Fi. ")
-                        + (stuck ? "Connect it, or choose As in the Preview to use the maps that are on the phone." : "The video uses the maps that are on the phone."))
+                        + (stuck ? "Connect it, or choose As in Preview to use the maps that are on the phone." : "The video uses the maps that are on the phone."))
                 } else { Text("Once the map has loaded, you can use other apps while the video is made.") }
             }
             Section {
