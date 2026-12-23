@@ -25,7 +25,7 @@ an app is on the screen. After that other apps can be used. On iOS 26 the video 
 the Dynamic Island. Before iOS 26, or if iOS refuses the task, it goes on for about half a minute and then waits until the app is
 opened again. Drawing is slower in the background, as iOS keeps the graphics chip to the app on the screen.
 
-**Map cache:** maps that were loaded once are kept on the phone (1 GB at most, unless changed under Map) for up to 30 days, as
+**Map cache:** maps that were loaded once are kept on the phone (5 GB at most, unless changed under Map) for up to 30 days, as
 Apple allows only temporary storage. They can be cleared there too.
 
 ## What leaves the phone

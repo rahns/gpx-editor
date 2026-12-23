@@ -26,8 +26,8 @@ final class MapCache: @unchecked Sendable {
     static let shared = MapCache()
 
     /// In megabytes.
-    static let limits = [250, 500, 1000, 2000, 5000]
-    static let usualLimit = 1000
+    static let limits = [250, 500, 1000, 2000, 5000, 10_000, 20_000]
+    static let usualLimit = 5000
     private static let limitKey = "mapCacheLimit"
     private static let oldest: TimeInterval = 30 * 24 * 3600
 
