@@ -1,13 +1,15 @@
 {
   "name": "GPXEditor",
   "bundle_id": "com.rahns.gpxeditor",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "min_ios": "18.0",
-  "commands": ["sh foundry/assets.sh"],
-  "sources": ["App/**/*.swift", "Core/Sources/**/*.swift"],
+  "commands": ["sh foundry/assets.sh", "sh foundry/widgets.sh"],
+  "sources": ["App/**/*.swift", "Shared/**/*.swift", "Core/Sources/**/*.swift"],
   "frameworks": ["UIKit", "SwiftUI", "Combine", "MapKit", "CoreLocation", "UniformTypeIdentifiers",
-    "Metal", "Network", "QuartzCore", "CoreGraphics", "CoreText", "CoreVideo", "CoreMedia", "AVFoundation", "Photos", "PhotosUI", "MessageUI"],
+    "Metal", "Network", "QuartzCore", "CoreGraphics", "CoreText", "CoreVideo", "CoreMedia", "AVFoundation", "Photos", "PhotosUI", "MessageUI",
+    "ImageIO", "ActivityKit", "BackgroundTasks"],
   "resources": [
+    "build/appex/ReelWidgets.appex:PlugIns/ReelWidgets.appex",
     "build/assets/Assets.car:Assets.car",
     "build/assets/AppIcon60x60@2x.png:AppIcon60x60@2x.png",
     "build/assets/AppIcon60x60@3x.png:AppIcon60x60@3x.png",
@@ -18,6 +20,8 @@
   "info": {
     "CFBundleDisplayName": "GPX to Reel",
     "NSPhotoLibraryAddUsageDescription": "Saves the videos you make to your photo library.",
+    "NSSupportsLiveActivities": true,
+    "BGTaskSchedulerPermittedIdentifiers": ["com.rahns.gpxeditor.export"],
     "UIDeviceFamily": [1],
     "UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait"],
     "ITSAppUsesNonExemptEncryption": false,

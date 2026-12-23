@@ -18,7 +18,13 @@ final class Playback: ObservableObject {
 struct FrameSource: @unchecked Sendable {
     let maker: FrameMaker
     let look: MapPictures.Look
-    let sticker: MTLTexture?
+    let sticker: Sticker?
+
+    /// The person's own image, for either way of drawing.
+    struct Sticker {
+        let picture: PictureData
+        let texture: MTLTexture?
+    }
 
     var settings: VideoSettings { maker.board.settings }
 }
@@ -43,7 +49,7 @@ final class Studio: @unchecked Sendable {
         countries = file("countries", "bin").flatMap { CountryMap($0) } ?? .none
     }
 
-    func source(_ board: Storyboard, shortSide: Int, sticker: MTLTexture?) -> FrameSource {
+    func source(_ board: Storyboard, shortSide: Int, sticker: FrameSource.Sticker?) -> FrameSource {
         let size = board.settings.size(shortSide: shortSide)
         let maker = FrameMaker(board, land: lands.land, borders: borders, places: places, countries: countries, width: size.width, height: size.height,
                                measure: OverlayPainter.measure(board.settings.font))
@@ -171,15 +177,17 @@ final class PreviewEngine {
             let key = MapPictures.Key(look: look, id: id)
             if seen.insert(key).inserted, !studio.maps.has(key) { out.wanted.append(key) }
         }
-        // A rough map first, so there's something to see soon.
-        for tile in scene.tiles where !studio.maps.has(.init(look: look, id: tile.pick.id)) {
+        // A rough map first, so there's something to see soon. What's kept on the phone is there soon enough.
+        for tile in scene.tiles {
+            let key = MapPictures.Key(look: look, id: tile.pick.id)
+            if studio.maps.has(key) || studio.maps.isStored(key) { continue }
             want(tile.pick.id.ancestor(max(tile.pick.id.z - 3, TilePicker.minZoom)))
         }
         for tile in scene.tiles { want(tile.pick.id) }
         out.missing = !out.wanted.isEmpty
         if ahead {
             for more in [0.8, 1.6, 2.6] where t + more < maker.board.duration {
-                for tile in maker.scene(at: t + more).tiles { want(tile.pick.id) }
+                for id in maker.tilesNeeded(at: t + more) { want(id) }
                 out.land.formUnion(maker.landNeeded(at: t + more).filter { !land.has($0) })
             }
         }
@@ -188,7 +196,7 @@ final class PreviewEngine {
             var buffer: CVPixelBuffer?
             CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &buffer)
             guard let buffer else { throw FrameRenderer.Trouble.failed }
-            try studio.renderer.draw(scene, land: land, font: source.settings.font, sticker: source.sticker, into: buffer) {
+            try studio.renderer.draw(scene, land: land, font: source.settings.font, sticker: source.sticker?.texture, into: buffer) {
                 studio.maps.picture(.init(look: look, id: $0))
             }
             out.image = image(buffer, width, height)

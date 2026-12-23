@@ -222,7 +222,7 @@ struct MakeVideoView: View {
     @ViewBuilder private var content: some View {
         switch studio.making {
         case .no: start
-        case .working(let part): progress(part)
+        case .working(let now): progress(now)
         case .done(let urls): finished(urls)
         case .failed(let why):
             ContentUnavailableView {
@@ -251,7 +251,7 @@ struct MakeVideoView: View {
                 LabeledContent("Size", value: "\(size.width) × \(size.height)")
                 LabeledContent("Frames per Second", value: "\(s.fps)")
             } footer: {
-                Text("Every frame gets its own full-quality map, so this can take a few minutes. Keep the app open meanwhile.")
+                Text("Every frame gets its own full-quality map, so this can take a few minutes. Once the map has loaded, you can use other apps meanwhile.")
             }
             Section {
                 Toggle("Wi‑Fi Only", isOn: $connection.wifiOnly)
@@ -264,15 +264,22 @@ struct MakeVideoView: View {
         }
     }
 
-    private func progress(_ part: Double) -> some View {
+    private static var leaving: String {
+        if #available(iOS 26.0, *) { return "You can use other apps now. It carries on more slowly there, and the Dynamic Island shows how far it is." }
+        return "You can leave the app for about half a minute. After that it waits until you're back."
+    }
+
+    private func progress(_ now: VideoExporter.Progress) -> some View {
         VStack(spacing: 18) {
-            Text(part, format: .percent.precision(.fractionLength(0))).font(.system(size: 52, weight: .bold, design: .rounded)).monospacedDigit()
-            ProgressView(value: min(max(part, 0), 1)).padding(.horizontal, 40)
+            Text(now.part, format: .percent.precision(.fractionLength(0))).font(.system(size: 52, weight: .bold, design: .rounded)).monospacedDigit()
+            ProgressView(value: min(max(now.part, 0), 1)).padding(.horizontal, 40)
             if connection.isBlocked {
                 Label("Waiting for Wi‑Fi", systemImage: "wifi.slash").font(.subheadline.weight(.semibold))
                 if !connection.wifiOnly { Button("Use Mobile Data") { connection.agree() }.buttonStyle(.bordered) }
             } else {
-                Text("Keep the app open until it's done.").font(.subheadline).foregroundStyle(.secondary)
+                Text(now.stage == .loading ? "Loading the map" : "Drawing the video").font(.subheadline.weight(.semibold))
+                Text(now.stage == .loading ? "Keep the app open for this part: iOS only loads maps while it's on the screen." : Self.leaving)
+                    .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 32)
             }
             Button("Cancel", role: .cancel) { studio.stopMaking() }.buttonStyle(.bordered)
         }

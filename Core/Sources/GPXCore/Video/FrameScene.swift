@@ -123,6 +123,12 @@ struct FrameMaker: Sendable {
         return (v, max(rise, 0.0001))
     }
 
+    /// The map pictures `scene(at:)` will want, without working out the rest.
+    func tilesNeeded(at t: Double) -> [TileID] {
+        let (v, rise) = camera(at: t)
+        return tiles(v, rise).map(\.pick.id)
+    }
+
     func scene(at t: Double) -> FrameScene {
         let (v, rise) = camera(at: t)
         let hills = rise > 0

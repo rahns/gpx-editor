@@ -18,11 +18,14 @@ final class MapPictures: @unchecked Sendable {
     struct Key: Hashable, Sendable {
         let look: Look
         let id: TileID
+
+        /// For the file it's kept in.
+        var name: String { "\(look.style.rawValue)\(look.dark ? "-dark" : "")-\(id.z)-\(id.x)-\(id.y)" }
     }
 
     enum Trouble: LocalizedError {
-        case unavailable, paused
-        var errorDescription: String? { "The map couldn't be loaded. Check the internet connection and try again." }
+        case unavailable
+        var errorDescription: String? { "The map couldn't be loaded. Check the internet connection and the phone's free storage, then try again." }
     }
 
     /// Points along a tile's side; pictures are twice that in pixels.
@@ -33,26 +36,32 @@ final class MapPictures: @unchecked Sendable {
     private static let most = 84
 
     private let device: MTLDevice
-    private let commands: MTLCommandQueue?
+    private let cache = MapCache.shared
     private let lock = NSLock()
     private var ready: [Key: MTLTexture] = [:]
     private var used: [Key: Int] = [:]
     private var clock = 0
+    /// For painting without the graphics chip.
+    private var plain: [Key: (picture: PictureData, used: Int)] = [:]
 
     // Only touched on the main thread.
-    @MainActor private var running: [Key: MKMapSnapshotter] = [:]
+    private enum Work { case reading(Int), snapshot(MKMapSnapshotter) }
+    @MainActor private var running: [Key: Work] = [:]
+    @MainActor private var number = 0
     @MainActor private var wishes: [Key] = []
-    @MainActor private var demands: [Key: [CheckedContinuation<Void, Error>]] = [:]
-    @MainActor private var order: [Key] = []
+    /// What a video needs, in this order.
+    @MainActor private var demands: [Key] = []
+    /// Those that only need to be on the phone, not ready for drawing.
+    @MainActor private var storing: Set<Key> = []
     @MainActor private var failures: [Key: (count: Int, last: Date)] = [:]
+    @MainActor private var gaveUp: [Key: Date] = [:]
+    /// The map service only works while the app is on the screen.
+    @MainActor var isAway = false { didSet { if !isAway { next() } } }
 
     /// Called on the main thread when a picture arrives.
     @MainActor var arrived: (() -> Void)?
 
-    init(device: MTLDevice) {
-        self.device = device
-        commands = device.makeCommandQueue()
-    }
+    init(device: MTLDevice) { self.device = device }
 
     /// From any thread.
     func picture(_ key: Key) -> MTLTexture? {
@@ -68,6 +77,33 @@ final class MapPictures: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return ready[key] != nil
+    }
+
+    func isStored(_ key: Key) -> Bool { cache.has(key.name) }
+
+    /// The picture as plain bytes, if it's on the phone. Reads the file, so not for the main thread.
+    func plainPicture(_ key: Key) -> PictureData? {
+        lock.lock()
+        clock += 1
+        if let p = plain[key]?.picture {
+            plain[key]?.used = clock
+            lock.unlock()
+            return p
+        }
+        lock.unlock()
+        // A damaged file is of no use to anyone.
+        guard let p = cache.picture(key.name) else { cache.remove(key.name); return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        plain[key] = (p, clock)
+        if plain.count > 60, let old = plain.min(by: { $0.value.used < $1.value.used })?.key { plain[old] = nil }
+        return p
+    }
+
+    func forgetPlainPictures() {
+        lock.lock()
+        plain = [:]
+        lock.unlock()
     }
 
     func trim(to count: Int) {
@@ -86,66 +122,92 @@ final class MapPictures: @unchecked Sendable {
         next()
     }
 
-    /// Waits until all of these are there, and as long as it takes for downloading to be allowed.
+    /// Waits until all of these are ready for drawing, and as long as it takes for downloading to be allowed.
     @MainActor func load(_ keys: [Key]) async throws {
-        while true {
-            if keys.contains(where: { !has($0) }) { try await Connection.shared.waitUntilAllowed() }
-            do { return try await loadNow(keys) } catch Trouble.paused { continue }
-        }
-    }
-
-    /// Stops everything under way when downloading isn't allowed any more, or carries on.
-    @MainActor func connectionChanged() {
-        guard Connection.shared.isBlocked else { next(); return }
-        let stopped = running.values
-        running = [:]
-        stopped.forEach { $0.cancel() }
-        order = []
-        let waiting = demands.values.flatMap { $0 }
-        demands = [:]
-        waiting.forEach { $0.resume(throwing: Trouble.paused) }
-    }
-
-    @MainActor private func loadNow(_ keys: [Key]) async throws {
         // Marks those already here as in use, so they aren't cleared away for the new ones.
         for key in keys { _ = picture(key) }
-        for key in keys where !has(key) {
+        try await wait(keys, storing: false) { self.has($0) }
+    }
+
+    /// Waits until all of these are on the phone.
+    @MainActor func store(_ keys: [Key]) async throws {
+        try await wait(keys, storing: true) { self.isStored($0) }
+    }
+
+    @MainActor private func wait(_ keys: [Key], storing only: Bool, until here: (Key) -> Bool) async throws {
+        let began = Date()
+        defer { drop(keys) }
+        while true {
             try Task.checkCancellation()
-            if demands[key] == nil { order.append(key) }
-            demands[key, default: []] += []
+            let left = keys.filter { !here($0) }
+            if left.isEmpty { return }
+            if left.contains(where: { gaveUp[$0].map { $0 >= began } ?? false }) { throw Trouble.unavailable }
+            for key in left {
+                if !demands.contains(key) { demands.append(key) }
+                if only { storing.insert(key) } else { storing.remove(key) }
+            }
+            next()
+            try await Task.sleep(for: .milliseconds(only ? 60 : 10))
         }
-        next()
-        for key in keys where !has(key) {
-            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-                if has(key) { c.resume(); return }
-                if demands[key] == nil { order.append(key) }
-                demands[key, default: []].append(c)
-                next()
+    }
+
+    @MainActor private func drop(_ keys: [Key]) {
+        let gone = Set(keys)
+        demands.removeAll { gone.contains($0) }
+        storing.subtract(gone)
+    }
+
+    /// Stops downloads under way when they aren't allowed any more, or carries on.
+    @MainActor func connectionChanged() {
+        if Connection.shared.isBlocked {
+            for (key, work) in running {
+                guard case .snapshot(let s) = work else { continue }
+                running[key] = nil
+                s.cancel()
             }
         }
+        next()
     }
 
     @MainActor private func next() {
-        guard !Connection.shared.isBlocked else { return }
+        let cannot = Connection.shared.isBlocked || isAway
+        func can(_ key: Key) -> Bool { running[key] == nil && !resting(key) && (!cannot || isStored(key)) }
         while running.count < Self.atOnce {
-            let key: Key
-            if let i = order.firstIndex(where: { running[$0] == nil }) {
-                key = order[i]
-            } else if let i = wishes.firstIndex(where: { running[$0] == nil && !has($0) && !resting($0) }) {
-                key = wishes.remove(at: i)
+            if let key = demands.first(where: { can($0) && !(storing.contains($0) ? isStored($0) : has($0)) }) {
+                start(key)
+            } else if let i = wishes.firstIndex(where: { can($0) && !has($0) }) {
+                start(wishes.remove(at: i))
             } else {
                 return
             }
-            start(key)
         }
     }
 
-    /// Leaves a tile that just failed alone for a while.
+    /// Leaves a tile that just failed alone for a while: the map service turns people away when it's asked for a lot at once.
     @MainActor private func resting(_ key: Key) -> Bool {
-        failures[key].map { Date().timeIntervalSince($0.last) < 4 } ?? false
+        failures[key].map { Date().timeIntervalSince($0.last) < Double(min($0.count, 5)) * 2 } ?? false
     }
 
     @MainActor private func start(_ key: Key) {
+        guard isStored(key) else { fetch(key); return }
+        number += 1
+        let mine = number
+        running[key] = .reading(mine)
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            let texture = cache.picture(key.name).flatMap(self.texture)
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                guard case .reading(mine)? = self.running[key] else { return }
+                self.running[key] = nil
+                if texture == nil {
+                    // Damaged: without the file, it comes from Apple again.
+                    self.cache.remove(key.name)
+                    self.next()
+                } else { self.finish(key, texture, stored: true) }
+            } }
+        }
+    }
+
+    @MainActor private func fetch(_ key: Key) {
         let t = key.id, extra = t.size * Self.margin / Self.side
         let options = MKMapSnapshotter.Options()
         options.mapRect = MKMapRect(x: t.minX - extra, y: t.minY - extra, width: t.size + 2 * extra, height: t.size + 2 * extra)
@@ -164,21 +226,28 @@ final class MapPictures: @unchecked Sendable {
             UITraitCollection(displayScale: 2), UITraitCollection(userInterfaceStyle: key.look.dark ? .dark : .light),
         ])
         let snapshotter = MKMapSnapshotter(options: options)
-        running[key] = snapshotter
-        let number = ObjectIdentifier(snapshotter)
+        running[key] = .snapshot(snapshotter)
+        let mine = ObjectIdentifier(snapshotter), onlyStore = storing.contains(key)
         snapshotter.start(with: DispatchQueue.global(qos: .userInitiated)) { [weak self] snapshot, error in
             guard let self else { return }
-            let texture = snapshot.flatMap { self.texture($0, t) }
+            var stored = false, texture: MTLTexture?
+            if let snapshot, let cut = self.cut(snapshot, t) {
+                if let image = cut.makeImage() { stored = self.cache.add(key.name, image) }
+                if !(onlyStore && stored), let data = cut.data {
+                    texture = self.texture(PictureData(width: cut.width, height: cut.height, bgra: data, bytesPerRow: cut.bytesPerRow))
+                }
+            }
+            let done = stored, made = texture
             DispatchQueue.main.async { MainActor.assumeIsolated {
                 // Not if it was stopped meanwhile.
-                guard let now = self.running[key], ObjectIdentifier(now) == number else { return }
-                self.finish(key, texture)
+                guard case .snapshot(let now)? = self.running[key], ObjectIdentifier(now) == mine else { return }
+                self.running[key] = nil
+                self.finish(key, made, stored: done)
             } }
         }
     }
 
-    @MainActor private func finish(_ key: Key, _ texture: MTLTexture?) {
-        running[key] = nil
+    @MainActor private func finish(_ key: Key, _ texture: MTLTexture?, stored: Bool) {
         if let texture {
             lock.lock()
             clock += 1
@@ -186,28 +255,18 @@ final class MapPictures: @unchecked Sendable {
             used[key] = clock
             lock.unlock()
             trim(to: Self.most)
+        }
+        // A video needs the file; without it (the phone is full) it would be fetched for ever.
+        if storing.contains(key) ? stored : texture != nil || stored {
             failures[key] = nil
-            order.removeAll { $0 == key }
-            demands.removeValue(forKey: key)?.forEach { $0.resume() }
-            arrived?()
-        } else {
+            gaveUp[key] = nil
+            if texture != nil { arrived?() }
+        } else if !isAway {
             let count = (failures[key]?.count ?? 0) + 1
             failures[key] = (count, Date())
-            if demands[key] != nil {
-                order.removeAll { $0 == key }
-                if count < 6 {
-                    // Try again after a breather: the map service turns people away when it's asked for a lot at once.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + Double(count) * 2) { [weak self] in
-                        MainActor.assumeIsolated {
-                            guard let self, self.demands[key] != nil else { return }
-                            self.order.insert(key, at: 0)
-                            self.next()
-                        }
-                    }
-                } else {
-                    failures[key] = nil
-                    demands.removeValue(forKey: key)?.forEach { $0.resume(throwing: Trouble.unavailable) }
-                }
+            if count >= 6, demands.contains(key) {
+                failures[key] = nil
+                gaveUp[key] = Date()
             }
         }
         next()
@@ -215,7 +274,7 @@ final class MapPictures: @unchecked Sendable {
 
     /// Cuts the tile out of the snapshot. Where it ended up is asked from the snapshot itself, as MapKit may shift
     /// or zoom a little to suit itself.
-    private func texture(_ snapshot: MKMapSnapshotter.Snapshot, _ t: TileID) -> MTLTexture? {
+    private func cut(_ snapshot: MKMapSnapshotter.Snapshot, _ t: TileID) -> CGContext? {
         guard let image = snapshot.image.cgImage else { return nil }
         let scale = Double(image.width) / Double(snapshot.image.size.width)
         func place(_ f: Double) -> CGPoint {
@@ -228,27 +287,27 @@ final class MapPictures: @unchecked Sendable {
         guard wide > 1, high > 1 else { return nil }
         let left = Double(a.x) * scale - wide / 4, top = Double(a.y) * scale - high / 4
 
-        let n = Int(Self.side * 2), row = n * 4
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: row, space: space,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        let n = Int(Self.side * 2)
+        guard let context = PictureData.context(n, n) else { return nil }
         context.interpolationQuality = .high
         let sx = Double(n) / wide, sy = Double(n) / high
         // Core Graphics counts from the bottom.
         context.draw(image, in: CGRect(x: -left * sx, y: Double(n) - (Double(image.height) - top) * sy, width: Double(image.width) * sx, height: Double(image.height) * sy))
-        guard let data = context.data else { return nil }
+        return context
+    }
 
-        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: n, height: n, mipmapped: true)
+    private func texture(_ p: PictureData) -> MTLTexture? { p.texture(device) }
+}
+
+extension PictureData {
+    /// The smaller copies come along: they keep the distance from shimmering.
+    func texture(_ device: MTLDevice) -> MTLTexture? {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: true)
         d.usage = .shaderRead
         d.storageMode = .shared
         guard let texture = device.makeTexture(descriptor: d) else { return nil }
-        texture.replace(region: MTLRegionMake2D(0, 0, n, n), mipmapLevel: 0, withBytes: data, bytesPerRow: row)
-        // Smaller copies keep the distance from shimmering.
-        if let buffer = commands?.makeCommandBuffer(), let blit = buffer.makeBlitCommandEncoder() {
-            blit.generateMipmaps(for: texture)
-            blit.endEncoding()
-            buffer.commit()
-            buffer.waitUntilCompleted()
+        for (i, l) in levels.enumerated() where i < texture.mipmapLevelCount {
+            texture.replace(region: MTLRegionMake2D(0, 0, l.width, l.height), mipmapLevel: i, withBytes: l.pixels, bytesPerRow: l.width * 4)
         }
         return texture
     }
@@ -265,7 +324,7 @@ final class LandLoader: @unchecked Sendable {
     @MainActor private var tasks: [TileID: Task<Void, Error>] = [:]
     private let session: URLSession = {
         let c = URLSessionConfiguration.default
-        c.urlCache = URLCache(memoryCapacity: 8_000_000, diskCapacity: 200_000_000)
+        c.urlCache = MapCache.shared.heights
         c.requestCachePolicy = .returnCacheDataElseLoad
         c.timeoutIntervalForRequest = 20
         return URLSession(configuration: c)

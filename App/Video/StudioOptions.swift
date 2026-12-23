@@ -185,6 +185,7 @@ struct StudioOptions: View {
         Section {
             Toggle("Wi‑Fi Only", isOn: $connection.wifiOnly)
         } footer: { Text("Loads no new maps for the preview or a video on mobile data or a hotspot. The map for editing points still uses mobile data.") }
+        MapCacheSection()
     }
 
     @ViewBuilder private var camera: some View {
@@ -510,4 +511,30 @@ private struct CountryPicker: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
     }
+}
+
+/// How much of the map is kept on the phone, and clearing it.
+struct MapCacheSection: View {
+    @State private var limit = MapCache.shared.limit
+    @State private var used: Int?
+    @State private var asking = false
+
+    var body: some View {
+        Section {
+            Picker("Maximum Size", selection: $limit) {
+                ForEach(MapCache.limits, id: \.self) { Text(Self.size($0 * 1_000_000)).tag($0) }
+            }
+            LabeledContent("Used", value: used.map(Self.size) ?? "…")
+            Button("Clear Map Cache", role: .destructive) { asking = true }.disabled(used == 0)
+        } header: { Text("Map Cache") } footer: {
+            Text("Maps you've loaded stay on this phone for up to 30 days, so making a video of the same route again is quick. The oldest go first when it's full.")
+        }
+        .task { used = await MapCache.shared.used() }
+        .onChange(of: limit) { _, new in Task { used = await MapCache.shared.setLimit(new) } }
+        .confirmationDialog("Clear the map cache?", isPresented: $asking, titleVisibility: .visible) {
+            Button("Clear Map Cache", role: .destructive) { Task { used = await MapCache.shared.clear() } }
+        } message: { Text("Your routes and videos stay. Maps are downloaded again when they're needed.") }
+    }
+
+    private static func size(_ bytes: Int) -> String { ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file) }
 }

@@ -10,7 +10,7 @@ final class FrameRenderer {
         var errorDescription: String? {
             switch self {
             case .noGraphics: "This device's graphics can't be used."
-            case .failed: "The picture couldn't be drawn. Keep the app open while the video is made."
+            case .failed: "The picture couldn't be drawn."
             }
         }
     }
@@ -225,6 +225,20 @@ final class FrameRenderer {
         guard let base = CVPixelBufferGetBaseAddress(buffer) else { throw Trouble.failed }
         let row = CVPixelBufferGetBytesPerRow(buffer)
         result.getBytes(base, bytesPerRow: row, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        try Self.overlay(scene, font, base, width, height, row)
+    }
+
+    /// The same picture without the graphics chip, which apps may only use while they're on the screen.
+    static func draw(_ scene: FrameScene, with soft: SoftRenderer, land: TerrainMap, font: VideoSettings.Font, sticker: PictureData?, into buffer: CVPixelBuffer, picture: (TileID) -> PictureData?) throws {
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer), CVPixelBufferGetWidth(buffer) == soft.width, CVPixelBufferGetHeight(buffer) == soft.height else { throw Trouble.failed }
+        let row = CVPixelBufferGetBytesPerRow(buffer)
+        soft.draw(scene, land: land, sticker: sticker, into: base, bytesPerRow: row, picture: picture)
+        try overlay(scene, font, base, soft.width, soft.height, row)
+    }
+
+    private static func overlay(_ scene: FrameScene, _ font: VideoSettings.Font, _ base: UnsafeMutableRawPointer, _ width: Int, _ height: Int, _ row: Int) throws {
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(data: base, width: width, height: height, bitsPerComponent: 8, bytesPerRow: row, space: space,
                                       bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
@@ -233,27 +247,6 @@ final class FrameRenderer {
     }
 
     func forgetHills() { hills = [:] }
-
-    /// Any image as a texture, with smaller copies so it stays smooth when it's drawn small.
-    func texture(_ image: CGImage) -> MTLTexture? {
-        let w = image.width, h = image.height
-        guard w > 0, h > 0, let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
-        context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: true)
-        d.usage = .shaderRead
-        d.storageMode = .shared
-        guard let data = context.data, let texture = device.makeTexture(descriptor: d) else { return nil }
-        texture.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: data, bytesPerRow: w * 4)
-        if texture.mipmapLevelCount > 1, let buffer = queue.makeCommandBuffer(), let blit = buffer.makeBlitCommandEncoder() {
-            blit.generateMipmaps(for: texture)
-            blit.endEncoding()
-            buffer.commit()
-            buffer.waitUntilCompleted()
-        }
-        return texture
-    }
 
     private func paint(_ corners: [ColorVertex], _ encoder: MTLRenderCommandEncoder) {
         guard !corners.isEmpty,

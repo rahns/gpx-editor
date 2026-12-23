@@ -123,6 +123,64 @@ final class VideoTests: XCTestCase {
         XCTAssertEqual(RouteChoices(c.saved(d, file: "a"), d).addedCountries, c.addedCountries)
     }
 
+    /// A see-through fan of triangles must come out as one even colour: no seams, no doubles.
+    func testSoftRendererHasNoSeams() throws {
+        var scene = try maker(VideoSettings()).scene(at: 1)
+        scene.sky = []; scene.tiles = []; scene.model = []; scene.sticker = nil
+        scene.haze = RGB(0x000000)
+        let color = SIMD4<Float>(0.5, 0.25, 0, 0.5), n = 23
+        func rim(_ k: Int) -> SIMD4<Float> {
+            let a = Float(k % n) / Float(n) * 2 * .pi
+            return SIMD4(cos(a) * 3.1, sin(a) * 2.7, 0.5, 1) * (1 + Float(k % n % 5))
+        }
+        scene.line = (0..<n).flatMap { [SIMD4<Float>(0.137, -0.071, 0.5, 1), rim($0), rim($0 + 1)].map { ColorVertex(position: $0, color: color) } }
+        let w = 203, h = 151
+        var out = [UInt8](repeating: 9, count: w * h * 4)
+        SoftRenderer(width: w, height: h).draw(scene, land: TerrainMap(), sticker: nil, into: &out, bytesPerRow: w * 4) { _ in nil }
+        for i in stride(from: 0, to: out.count, by: 4) { XCTAssertEqual(Array(out[i..<(i + 4)]), [0, 64, 128, 255]); if out[i + 2] != 128 { break } }
+        // A half-covered pixel is half as bright, and what's behind the depth of something else is hidden.
+        func quad(_ x0: Float, _ x1: Float, _ z: Float, _ c: SIMD4<Float>) -> [ColorVertex] {
+            [(x0, -1), (x1, -1), (x0, 1), (x0, 1), (x1, -1), (x1, 1)].map { ColorVertex(position: SIMD4($0.0, $0.1, z, 1), color: c) }
+        }
+        scene.line = []
+        scene.model = quad(-1, 0.25, 0.4, SIMD4(1, 1, 1, 1)) + quad(-1, 1, 0.6, SIMD4(0, 0, 1, 1))
+        var row = [UInt8](repeating: 0, count: 4 * 4 * 4)
+        SoftRenderer(width: 4, height: 4).draw(scene, land: TerrainMap(), sticker: nil, into: &row, bytesPerRow: 16) { _ in nil }
+        XCTAssertEqual(Array(row[0..<4]), [255, 255, 255, 255])
+        XCTAssertEqual(Array(row[8..<12]), [255, 128, 128, 255])
+        XCTAssertEqual(Array(row[12..<16]), [255, 0, 0, 255])
+    }
+
+    func testSoftRendererReadsPictures() throws {
+        // A checkerboard seen from far away is grey, not noise.
+        let n = 1024
+        let board = (0..<n * n).flatMap { ($0 / n + $0 % n) % 2 == 0 ? [UInt8](repeating: 255, count: 4) : [0, 0, 0, 255] }
+        let picture = PictureData(width: n, height: n, bgra: board, bytesPerRow: n * 4)
+        XCTAssertEqual(picture.levels.count, 11)
+        var s = VideoSettings()
+        s.camera = .overview; s.sky = .day; s.mapStyle = .satellite; s.marker = .none; s.showAhead = false; s.borders = .none
+        let m = try maker(s)
+        var scene = m.scene(at: m.board.duration / 2)
+        scene.line = []
+        let w = Int(m.width), h = Int(m.height), renderer = SoftRenderer(width: w, height: h)
+        var out = [UInt8](repeating: 0, count: w * h * 4)
+        renderer.draw(scene, land: TerrainMap(), sticker: nil, into: &out, bytesPerRow: w * 4) { _ in picture }
+        let middle = out[(h / 2 * w + w / 2) * 4]
+        XCTAssertTrue((90...170).contains(middle), "\(middle)")
+        // Without any picture there's a plain colour, never a hole.
+        renderer.draw(scene, land: TerrainMap(), sticker: nil, into: &out, bytesPerRow: w * 4) { _ in nil }
+        XCTAssertEqual(out[(h / 2 * w + w / 2) * 4 + 3], 255)
+        if ProcessInfo.processInfo.environment["SOFT_TIMES"] != nil {
+            let full = SoftRenderer(width: 1080, height: 1920)
+            var buffer = [UInt8](repeating: 0, count: 1080 * 1920 * 4)
+            for f in [0.02, 0.2, 0.5, 0.98] {
+                let scene = m.scene(at: m.board.duration * f), began = Date()
+                for _ in 0..<5 { full.draw(scene, land: TerrainMap(), sticker: nil, into: &buffer, bytesPerRow: 1080 * 4) { _ in picture } }
+                print("SOFT \(f): \(Int(Date().timeIntervalSince(began) * 200)) ms")
+            }
+        }
+    }
+
     func testGuessingCanBeTurnedOff() throws {
         let route = try XCTUnwrap(Route(try document()))
         var s = VideoSettings()

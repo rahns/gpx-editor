@@ -1,0 +1,225 @@
+import ActivityKit
+import BackgroundTasks
+import UIKit
+
+/// Keeps a video going when the app is left, and shows how far it is in the Dynamic Island and on the Lock Screen.
+///
+/// iOS 26 has a task for exactly this, with its own progress display. Where that can't be used, iOS gives about half a
+/// minute; then the video waits until the app is opened again, and the app's own Live Activity says so.
+@MainActor
+final class BackgroundWork {
+    static let shared = BackgroundWork()
+
+    /// The app isn't on the screen, so there's no graphics chip and no map service.
+    private(set) var isAway = false
+    /// How often the app was left.
+    private(set) var trips = 0
+    /// Called when that changes.
+    var changed: ((Bool) -> Void)?
+
+    private var title = ""
+    private var state = ReelAttributes.ContentState(part: 0, status: "")
+    private var active = false
+    private var systemTask: BGTask?
+    private var short = UIBackgroundTaskIdentifier.invalid
+    private var activity: Activity<ReelAttributes>?
+    private var lastShown = Date.distantPast
+    private var backup: Task<Void, Never>?
+    private var registered = false
+
+    /// Must start with the app's bundle ID, or iOS refuses the task.
+    private static var identifier: String? {
+        (Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String])?.first
+    }
+
+    /// While the app launches, and only then.
+    func prepare() {
+        if #available(iOS 26.0, *), let id = Self.identifier {
+            registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: id, using: .main) { task in
+                MainActor.assumeIsolated { BackgroundWork.shared.run(task) }
+            }
+        }
+        let center = NotificationCenter.default
+        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { BackgroundWork.shared.left() }
+        }
+        center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { BackgroundWork.shared.cameBack() }
+        }
+        center.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { _ in Self.endAllBlocking() }
+        // One left over from a video that was cut off.
+        Task { await Self.endAll() }
+    }
+
+    // MARK: The video's side
+
+    /// Only while the app is on the screen, after a tap.
+    func begin(_ title: String) {
+        self.title = title
+        state = .init(part: 0, status: "Getting ready")
+        active = true
+        ask()
+    }
+
+    func report(_ part: Double, _ status: String, waiting: Bool = false) {
+        guard active else { return }
+        let new = ReelAttributes.ContentState(part: part, status: status, isWaiting: waiting)
+        let urgent = new.status != state.status || new.isWaiting != state.isWaiting
+        state = new
+        if #available(iOS 26.0, *), let task = systemTask as? BGContinuedProcessingTask {
+            task.progress.completedUnitCount = Int64(part * 1000)
+            if urgent { task.updateTitle(title, subtitle: status) }
+        }
+        guard activity != nil, urgent || Date().timeIntervalSince(lastShown) > 2 else { return }
+        show()
+    }
+
+    func end(_ message: String?) {
+        guard active else { return }
+        active = false
+        backup?.cancel()
+        systemTask?.setTaskCompleted(success: message != nil)
+        systemTask = nil
+        if let activity {
+            // Stays for a while if the person is elsewhere, so they see it's ready.
+            let stay = isAway && message != nil
+            let last = ActivityContent(state: ReelAttributes.ContentState(part: 1, status: message ?? "", isDone: true), staleDate: nil)
+            let short = self.short
+            self.short = .invalid
+            self.activity = nil
+            Task {
+                await activity.end(last, dismissalPolicy: stay ? .default : .immediate)
+                if short != .invalid { UIApplication.shared.endBackgroundTask(short) }
+            }
+        } else { endShort() }
+    }
+
+    /// Whether there's time to work right now.
+    var mayWork: Bool { !isAway || systemTask != nil || short != .invalid }
+
+    func waitUntilOpen() async throws {
+        while isAway { try await Task.sleep(for: .milliseconds(300)) }
+    }
+
+    // MARK: The system's side
+
+    private func ask() {
+        guard systemTask == nil else { return }
+        if #available(iOS 26.0, *), registered, let id = Self.identifier {
+            let request = BGContinuedProcessingTaskRequest(identifier: id, title: title, subtitle: state.status)
+            request.strategy = .fail
+            do {
+                try BGTaskScheduler.shared.submit(request)
+                // It normally starts at once. If not, there's our own display.
+                backup?.cancel()
+                backup = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(2))
+                    guard !Task.isCancelled, let self, self.active, self.systemTask == nil, !self.isAway else { return }
+                    self.startActivity()
+                }
+                return
+            } catch {}
+        }
+        startActivity()
+    }
+
+    private func run(_ task: BGTask) {
+        guard active, systemTask == nil else { task.setTaskCompleted(success: false); return }
+        backup?.cancel()
+        systemTask = task
+        // Also when the person stops it in the Dynamic Island. The video then waits until the app is opened.
+        task.expirationHandler = {
+            DispatchQueue.main.async { MainActor.assumeIsolated { BackgroundWork.shared.lose(task) } }
+        }
+        if #available(iOS 26.0, *), let task = task as? BGContinuedProcessingTask {
+            task.progress.totalUnitCount = 1000
+            task.progress.completedUnitCount = Int64(state.part * 1000)
+        }
+        endShort()
+        if let activity {
+            self.activity = nil
+            Task { await activity.end(nil, dismissalPolicy: .immediate) }
+        }
+    }
+
+    private func lose(_ task: BGTask) {
+        guard systemTask === task else { return }
+        systemTask = nil
+        task.setTaskCompleted(success: false)
+        if active, !isAway { startActivity() }
+    }
+
+    private func left() {
+        isAway = true
+        trips += 1
+        if active, systemTask == nil { startShort() }
+        changed?(true)
+    }
+
+    private func cameBack() {
+        guard isAway else { return }
+        isAway = false
+        endShort()
+        if active, systemTask == nil, activity == nil { ask() }
+        changed?(false)
+    }
+
+    /// About half a minute.
+    private func startShort() {
+        guard short == .invalid else { return }
+        short = UIApplication.shared.beginBackgroundTask(withName: "video") {
+            MainActor.assumeIsolated { BackgroundWork.shared.outOfTime() }
+        }
+    }
+
+    private func outOfTime() {
+        let ending = short
+        short = .invalid
+        state.status = "Open GPX to Reel to carry on"
+        state.isWaiting = true
+        let content = self.content, activity = self.activity
+        Task {
+            // The app stops as soon as this is given back, so first the message.
+            await activity?.update(content)
+            UIApplication.shared.endBackgroundTask(ending)
+        }
+    }
+
+    private func endShort() {
+        guard short != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(short)
+        short = .invalid
+    }
+
+    // MARK: Our own display
+
+    private var content: ActivityContent<ReelAttributes.ContentState> {
+        ActivityContent(state: state, staleDate: Date().addingTimeInterval(120))
+    }
+
+    private func startActivity() {
+        guard activity == nil, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        activity = try? Activity.request(attributes: ReelAttributes(title: title), content: content)
+        lastShown = Date()
+    }
+
+    private func show() {
+        lastShown = Date()
+        let content = self.content, activity = self.activity
+        Task { await activity?.update(content) }
+    }
+
+    private nonisolated static func endAll() async {
+        for a in Activity<ReelAttributes>.activities { await a.end(nil, dismissalPolicy: .immediate) }
+    }
+
+    /// The app is about to end, so this waits for a moment.
+    private nonisolated static func endAllBlocking() {
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            await endAll()
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + 2)
+    }
+}

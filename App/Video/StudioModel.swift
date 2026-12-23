@@ -6,7 +6,7 @@ import SwiftUI
 final class StudioModel: ObservableObject {
     enum Making: Equatable {
         case no
-        case working(Double)
+        case working(VideoExporter.Progress)
         case done([URL])
         case failed(String)
     }
@@ -33,7 +33,7 @@ final class StudioModel: ObservableObject {
     private var routeStale = false
     private var saveTask: Task<Void, Never>?
     private var makeTask: Task<Void, Never>?
-    private var stickerTexture: MTLTexture?
+    private var ownImage: FrameSource.Sticker?
 
     private static let settingsKey = "videoSettings", choicesKey = "videoChoices"
     private static var stickerFile: URL {
@@ -59,6 +59,14 @@ final class StudioModel: ObservableObject {
             Connection.shared.changed = { [weak engine] in
                 studio.maps.connectionChanged()
                 engine?.connectionChanged()
+            }
+            BackgroundWork.shared.changed = { [weak engine] away in
+                studio.maps.isAway = away
+                // Either way of drawing has its own pictures; both at once is a lot of memory.
+                if away { studio.maps.trim(to: 0) } else {
+                    studio.maps.forgetPlainPictures()
+                    engine?.connectionChanged()
+                }
             }
         } catch {
             studio = nil
@@ -137,7 +145,7 @@ final class StudioModel: ObservableObject {
     }
 
     private func source(_ board: Storyboard, shortSide: Int) -> FrameSource? {
-        studio?.source(board, shortSide: shortSide, sticker: board.settings.marker == .image ? stickerTexture : nil)
+        studio?.source(board, shortSide: shortSide, sticker: board.settings.marker == .image ? ownImage : nil)
     }
 
     private func settingsChanged(_ old: VideoSettings) {
@@ -193,7 +201,10 @@ final class StudioModel: ObservableObject {
     }
 
     /// Frees map pictures when the phone runs short of memory.
-    func freeMemory() { studio?.maps.trim(to: 30) }
+    func freeMemory() {
+        studio?.maps.trim(to: 30)
+        studio?.maps.forgetPlainPictures()
+    }
 
     // MARK: The person's own image
 
@@ -223,7 +234,7 @@ final class StudioModel: ObservableObject {
     private func use(_ image: UIImage) {
         guard let cg = image.cgImage else { return }
         sticker = image
-        stickerTexture = studio?.renderer.texture(cg)
+        ownImage = PictureData(cg).map { p in FrameSource.Sticker(picture: p, texture: studio.flatMap { p.texture($0.renderer.device) }) }
     }
 
     // MARK: Making the video
@@ -233,23 +244,28 @@ final class StudioModel: ObservableObject {
         guard making == .no || isFinished, let studio, let route, let engine else { return }
         saveNow()
         engine.paused = true
-        making = .working(0)
+        making = .working(.init())
         Connection.shared.startExport()
         UIApplication.shared.isIdleTimerDisabled = true
         let s = settings, c = choices, j = journey, name = s.title.isEmpty ? (fileName as NSString).deletingPathExtension : s.title
+        BackgroundWork.shared.begin(name.isEmpty ? "GPX to Reel" : name)
         makeTask = Task {
             do {
                 // From the settings as they are now, even if the preview is a step behind.
                 let board = await Task.detached { Storyboard(route, c, s, j) }.value
-                guard let source = source(board, shortSide: s.resolution) else { return }
+                guard let source = source(board, shortSide: s.resolution) else { throw FrameRenderer.Trouble.noGraphics }
                 let pieces = inClips ? board.clips.map { VideoExporter.Piece(title: $0.title, from: $0.from, to: $0.to) }
                     : [VideoExporter.Piece(title: name, from: 0, to: board.duration)]
                 let urls = try await VideoExporter.make(source, studio, pieces, name: name) { [weak self] p in
-                    if case .working = self?.making { self?.making = .working(p) }
+                    guard case .working = self?.making else { return }
+                    self?.making = .working(p)
+                    BackgroundWork.shared.report(p.part, p.text, waiting: p.waits)
                 }
                 making = .done(urls)
+                BackgroundWork.shared.end(urls.count == 1 ? "Your video is ready" : "Your \(urls.count) clips are ready")
             } catch {
                 making = error is CancellationError || Task.isCancelled ? .no : .failed(error.localizedDescription)
+                BackgroundWork.shared.end(nil)
             }
             UIApplication.shared.isIdleTimerDisabled = false
             Connection.shared.endExport()

@@ -1,105 +1,55 @@
 import XCTest
 @testable import GPXCore
 
-/// Paints a scene without a graphics chip, so frames can be looked at on any computer. It paints the same triangles
-/// the app does; the map is made up from the heights of the land.
+/// Paints scenes with the app's own renderer for the background, so frames can be looked at on any computer. The map is
+/// made up from the heights of the land.
 struct FramePainter {
     let width: Int, height: Int
-    private(set) var pixels: [SIMD3<Float>]
-    private var depth: [Float]
+    private(set) var bytes: [UInt8]
+    private let renderer: SoftRenderer
+    static let side = 256
 
     init(width: Int, height: Int) {
         self.width = width
         self.height = height
-        pixels = [SIMD3<Float>](repeating: .zero, count: width * height)
-        depth = [Float](repeating: 1, count: width * height)
+        bytes = [UInt8](repeating: 0, count: width * height * 4)
+        renderer = SoftRenderer(width: width, height: height)
     }
 
-    private struct Corner { var p: SIMD4<Float>; var c: SIMD4<Float>; var uv: SIMD2<Float> = .zero }
-
-    private mutating func triangle(_ t: [Corner], test: Bool, write: Bool, _ shade: (SIMD4<Float>, SIMD2<Float>, Float) -> SIMD4<Float>) {
-        // Cut off what's behind the camera.
-        var poly: [Corner] = []
-        for i in 0..<3 {
-            let a = t[i], b = t[(i + 1) % 3]
-            if a.p.z >= 0 { poly.append(a) }
-            if (a.p.z >= 0) != (b.p.z >= 0) {
-                let f = a.p.z / (a.p.z - b.p.z)
-                poly.append(Corner(p: a.p + (b.p - a.p) * f, c: a.c + (b.c - a.c) * f, uv: a.uv + (b.uv - a.uv) * f))
+    static func picture(_ color: (Float, Float) -> SIMD3<Float>) -> PictureData {
+        var out: [UInt8] = []
+        out.reserveCapacity(side * side * 4)
+        for y in 0..<side {
+            for x in 0..<side {
+                let c = color((Float(x) + 0.5) / Float(side), (Float(y) + 0.5) / Float(side))
+                out += [UInt8(min(max(c.z, 0), 1) * 255), UInt8(min(max(c.y, 0), 1) * 255), UInt8(min(max(c.x, 0), 1) * 255), 255]
             }
         }
-        guard poly.count > 2 else { return }
-        for i in 1..<poly.count - 1 { fill([poly[0], poly[i], poly[i + 1]], test, write, shade) }
+        return PictureData(width: side, height: side, bgra: out, bytesPerRow: side * 4)
     }
 
-    private mutating func fill(_ t: [Corner], _ test: Bool, _ write: Bool, _ shade: (SIMD4<Float>, SIMD2<Float>, Float) -> SIMD4<Float>) {
-        let W = Float(width), H = Float(height)
-        let s = t.map { SIMD3<Float>(($0.p.x / $0.p.w + 1) / 2 * W, (1 - $0.p.y / $0.p.w) / 2 * H, $0.p.z / $0.p.w) }
-        let area = (s[1].x - s[0].x) * (s[2].y - s[0].y) - (s[2].x - s[0].x) * (s[1].y - s[0].y)
-        guard abs(area) > 1e-6, area.isFinite else { return }
-        let x0 = Int(max(0, min(s[0].x, s[1].x, s[2].x))), x1 = Int(min(W - 1, max(s[0].x, s[1].x, s[2].x)))
-        let y0 = Int(max(0, min(s[0].y, s[1].y, s[2].y))), y1 = Int(min(H - 1, max(s[0].y, s[1].y, s[2].y)))
-        guard x0 <= x1, y0 <= y1 else { return }
-        for y in y0...y1 {
-            for x in x0...x1 {
-                let px = Float(x) + 0.5, py = Float(y) + 0.5
-                let a = ((s[1].x - px) * (s[2].y - py) - (s[2].x - px) * (s[1].y - py)) / area
-                let b = ((s[2].x - px) * (s[0].y - py) - (s[0].x - px) * (s[2].y - py)) / area
-                let c = 1 - a - b
-                guard a >= 0, b >= 0, c >= 0 else { continue }
-                let z = a * s[0].z + b * s[1].z + c * s[2].z, i = y * width + x
-                if test, z > depth[i] || z < 0 || z > 1 { continue }
-                let ia = a / t[0].p.w, ib = b / t[1].p.w, ic = c / t[2].p.w, w = 1 / (ia + ib + ic)
-                let color = shade((t[0].c * ia + t[1].c * ib + t[2].c * ic) * w, (t[0].uv * ia + t[1].uv * ib + t[2].uv * ic) * w, w)
-                pixels[i] = SIMD3(color.x, color.y, color.z) + pixels[i] * (1 - color.w)
-                if write { depth[i] = z }
+    /// A stand-in image: a red disc with an arrow, clear around it.
+    static let sticker: PictureData = {
+        var out: [UInt8] = []
+        for y in 0..<200 {
+            for x in 0..<200 {
+                let dx = Float(x) / 200 - 0.5, v = Float(y) / 200, dy = v - 0.5
+                out += dx * dx + dy * dy > 0.25 ? [0, 0, 0, 0] : abs(dx) < v * 0.4 - 0.05 && v < 0.75 ? [255, 255, 255, 255] : [51, 38, 230, 255]
             }
         }
-    }
+        return PictureData(width: 200, height: 200, bgra: out, bytesPerRow: 800)
+    }()
 
     mutating func paint(_ f: FrameScene, _ land: TerrainMap, map: (TileID, Float, Float) -> SIMD3<Float>) {
-        let haze = SIMD3<Float>(f.haze.vector)
-        pixels = pixels.map { _ in haze }
-        colors(f.sky, test: false, write: false)
-        for t in f.tiles {
-            let mesh = f.relief > 0 && t.pick.id.z >= 6 ? TileMesh(t.pick.id, land) : f.isRound ? TileMesh(round: t.pick.id) : .flat
-            let m = t.matrix
-            let corners = mesh.corners.map { c in
-                let up = 1 + c.height * Float(f.ballHeight), b = f.ball
-                return Corner(p: m.0 * c.u + m.1 * c.v + m.2 * c.height + m.3 + (b.0 * c.x + b.1 * c.y + b.2 * c.z) * up + b.3, c: SIMD4(repeating: 1 + (c.shade - 1) * Float(f.relief)), uv: SIMD2(c.u, c.v))
-            }
-            for k in stride(from: 0, to: mesh.triangles.count, by: 3) {
-                triangle((0..<3).map { corners[Int(mesh.triangles[k + $0])] }, test: true, write: true) { c, uv, w in
-                    let fog = min(max((w - Float(f.fog.start)) / Float(f.fog.end - f.fog.start), 0), 1)
-                    let v = map(t.pick.id, uv.x, uv.y) * c.x * Float(f.light)
-                    return SIMD4(v + (haze - v) * fog, 1)
-                }
-            }
-        }
-        colors(f.line, test: true, write: false)
-        colors(f.model, test: true, write: true)
-        if let k = f.sticker {
-            // A stand-in image: a red disc with an arrow, clear around it.
-            let c = zip(k.corners, [SIMD2<Float>(0, 0), SIMD2(1, 0), SIMD2(0, 1), SIMD2(1, 1)]).map { Corner(p: $0, c: .zero, uv: $1) }
-            for t in [[c[0], c[1], c[2]], [c[1], c[3], c[2]]] {
-                triangle(t, test: true, write: false) { _, uv, _ in
-                    let d = uv - SIMD2(0.5, 0.5)
-                    if (d * d).sum() > 0.25 { return .zero }
-                    return abs(d.x) < uv.y * 0.4 - 0.05 && uv.y < 0.75 ? SIMD4(1, 1, 1, 1) : SIMD4(0.9, 0.15, 0.2, 1)
-                }
-            }
-        }
-    }
-
-    private mutating func colors(_ v: [ColorVertex], test: Bool, write: Bool) {
-        for k in stride(from: 0, to: v.count - 2, by: 3) {
-            triangle((0..<3).map { Corner(p: v[k + $0].position, c: v[k + $0].color) }, test: test, write: write) { c, _, _ in c }
-        }
+        var made: [TileID: PictureData] = [:]
+        for t in f.tiles where made[t.pick.id] == nil { made[t.pick.id] = Self.picture { map(t.pick.id, $0, $1) } }
+        let row = width * 4
+        bytes.withUnsafeMutableBytes { renderer.draw(f, land: land, sticker: Self.sticker, into: $0.baseAddress!, bytesPerRow: row) { made[$0] } }
     }
 
     var ppm: Data {
         var d = Data("P6 \(width) \(height) 255\n".utf8)
-        for p in pixels { for v in [p.x, p.y, p.z] { d.append(UInt8(min(max(v, 0), 1) * 255)) } }
+        for i in stride(from: 0, to: bytes.count, by: 4) { d.append(contentsOf: [bytes[i + 2], bytes[i + 1], bytes[i]]) }
         return d
     }
 }

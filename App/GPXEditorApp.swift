@@ -6,6 +6,8 @@ struct GPXEditorApp: App {
     @StateObject private var studio = StudioModel()
     @Environment(\.scenePhase) private var phase
 
+    init() { BackgroundWork.shared.prepare() }
+
     var body: some Scene {
         WindowGroup {
             ContentView(model: model, studio: studio)
