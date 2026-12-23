@@ -14,14 +14,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  core:
-    runs-on: xcode-27
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-      - name: Test the engine
-        run: swift test -c release -Xswiftc -enable-testing --package-path Core
-
   app:
     runs-on: xcode-27
     timeout-minutes: 30
@@ -29,6 +21,8 @@ jobs:
       APP_VERSION: 0.1.${{ github.run_number }}
     steps:
       - uses: actions/checkout@v5
+      - name: Test the engine
+        run: swift test -c release -Xswiftc -enable-testing --package-path Core
       - run: brew install xcodegen ldid
       - run: mkdir -p build && xcodegen generate
       - name: Archive (unsigned)
@@ -52,7 +46,7 @@ jobs:
 
   ui:
     runs-on: xcode-27
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - run: brew install xcodegen
@@ -61,8 +55,10 @@ jobs:
         run: |
           set -o pipefail
           ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print([d['udid'] for v in json.load(sys.stdin)['devices'].values() for d in v if d['name'].startswith('iPhone') and 'Pro' in d['name']][0])")
+          xcrun simctl bootstatus "$ID" -b
           xcodebuild test -project GPXEditor.xcodeproj -scheme GPXEditor -destination "id=$ID" \
-            -resultBundlePath build/ui.xcresult CODE_SIGNING_ALLOWED=NO \
+            -resultBundlePath build/ui.xcresult -test-timeouts-enabled YES \
+            -maximum-test-execution-time-allowance 180 -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO \
             | grep -E "error|Test Case|Test Suite|TEST|XCTAssert"
       - name: Collect screenshots
         if: always()

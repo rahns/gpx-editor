@@ -108,4 +108,33 @@ final class EditorUITests: XCTestCase {
         XCTAssertTrue(sheet.waitForExistence(timeout: 20))
         shot("8 export")
     }
+
+    func testEditsSurviveClosingTheApp() {
+        pick("Madrid")
+        app.buttons["Delete"].tap()
+        XCTAssertTrue(pointCount.contains("4 points"), pointCount)
+        sleep(3)
+        app.terminate()
+        app.launchEnvironment = [:]
+        app.launch()
+        XCTAssertTrue(app.buttons["Points"].waitForExistence(timeout: 30))
+        XCTAssertTrue(pointCount.contains("4 points"), pointCount)
+        XCTAssertTrue(pointCount.contains("Sample.gpx"), pointCount)
+    }
+
+    func testHundredThousandPoints() {
+        app.terminate()
+        app.launchEnvironment = ["GPX_POINTS": "100000"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Points"].waitForExistence(timeout: 60))
+        XCTAssertTrue(pointCount.contains("100000 points") || pointCount.contains("100,000 points"), pointCount)
+        shot("9 big file")
+        app.buttons["Points"].tap()
+        XCTAssertTrue(app.navigationBars["Points"].waitForExistence(timeout: 20))
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Point 3'")).firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["coordinate"].waitForExistence(timeout: 20))
+        shot("10 big file point")
+        app.buttons["Delete"].tap()
+        XCTAssertTrue(pointCount.contains("99999") || pointCount.contains("99,999"), pointCount)
+    }
 }

@@ -46,6 +46,9 @@ final class EditorModel: ObservableObject {
     private let store = SessionStore()
     private var saveTask: Task<Void, Never>?
     private var started = false
+    /// False until the last session is back; a file opened before that waits in `early`.
+    private var ready = false
+    private var early: URL?
 
     var document: GPXDocument? { editor?.document }
 
@@ -54,24 +57,40 @@ final class EditorModel: ObservableObject {
     func start() async {
         guard !started else { return }
         started = true
+        await restore()
+        ready = true
+        if let url = early { early = nil; requestOpen(url) }
+    }
+
+    private func restore() async {
         #if targetEnvironment(simulator)
         if let sample = ProcessInfo.processInfo.environment["GPX_SAMPLE"] {
             await load(name: "Sample.gpx") { Data(sample.utf8) }
             return
         }
+        if let n = ProcessInfo.processInfo.environment["GPX_POINTS"].flatMap({ Int($0) }) {
+            await load(name: "Long ride.gpx") {
+                var s = "<gpx version=\"1.1\"><trk><trkseg>"
+                for i in 0..<n {
+                    let a = Double(i) / Double(n) * 60, r = 0.05 + 0.002 * a
+                    s += "<trkpt lat=\"\(46 + r * sin(a))\" lon=\"\(7 + 1.4 * r * cos(a * 1.1))\"><time>\(GPXTime.format(1.7e9 + Double(i)))</time></trkpt>"
+                }
+                return Data((s + "</trkseg></trk></gpx>").utf8)
+            }
+            return
+        }
         #endif
-        guard editor == nil, !busy else { return }
         busy = true
         let store = store
         let found = await Task.detached { store.load().map { ($0.0, $0.1, $0.0.document.lists.map(ListGeometry.init)) } }.value
         busy = false
-        // A file may have been opened from another app in the meantime.
-        guard editor == nil, let (editor, info, geometry) = found else { return }
+        guard let (editor, info, geometry) = found else { return }
         show(editor, geometry, name: info.fileName, unexported: info.hasUnexportedChanges)
     }
 
     /// Asks first if it would replace edits that were never exported.
     func requestOpen(_ url: URL) {
+        guard ready else { early = url; return }
         if hasUnexportedChanges { fileWaiting = url } else { open(url) }
     }
 
