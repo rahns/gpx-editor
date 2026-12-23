@@ -28,9 +28,6 @@ final class ProjectModel: ObservableObject {
     @Published var asking: Next?
     /// What to go on with once the project is saved.
     private var afterSaving: Next?
-    /// What a sheet ended with; acted upon once it's gone, as nothing else can be shown before.
-    private var picked: URL?
-    private var saved: URL?
 
     private var started = false
     /// False until the last session is back; a file opened before that waits in `early`.
@@ -64,8 +61,7 @@ final class ProjectModel: ObservableObject {
     func receive(_ url: URL) {
         guard ready else { early = url; return }
         studio.pause()
-        let root = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first
-        if let root, root.presentedViewController != nil { root.dismiss(animated: true) { self.request(.open(url)) } } else { request(.open(url)) }
+        if let root = Self.root, root.presentedViewController != nil { root.dismiss(animated: true) { self.request(.open(url)) } } else { request(.open(url)) }
     }
 
     // MARK: What the menus do
@@ -73,7 +69,6 @@ final class ProjectModel: ObservableObject {
     func new() { request(.new) }
     func open(_ s: Sheet) {
         studio.pause()
-        picked = nil
         sheet = s
     }
 
@@ -93,26 +88,39 @@ final class ProjectModel: ObservableObject {
         go(next)
     }
 
-    func picked(_ url: URL?) { picked = url; sheet = nil }
-    func saved(_ url: URL?) { saved = url; sheet = nil }
-
-    /// `was` is the sheet that has just gone.
-    func sheetGone(_ was: Sheet?) {
-        let url = picked, done = saved, next = afterSaving
-        picked = nil
-        saved = nil
-        afterSaving = nil
-        switch was {
-        case .openGPX, .openProject: if let url { request(.open(url)) }
-        case .saveGPX: if done != nil { editor.exported() }
-        case .saveProject:
-            // Without a place to save it, everything stays as it is.
-            guard let done else { return }
-            name = done.deletingPathExtension().lastPathComponent
-            isSaved = true
-            if let next { go(next) }
-        case nil: break
+    /// The picker is done. iOS may close it before or after it hands over the file, so nothing here goes by its closing.
+    func picked(_ url: URL?) {
+        sheet = nil
+        guard let url else { return }
+        Task {
+            await sheetsGone()
+            request(.open(url))
         }
+    }
+
+    func savedGPX(_ url: URL?) {
+        sheet = nil
+        if url != nil { editor.exported() }
+    }
+
+    func savedProject(_ url: URL?) {
+        sheet = nil
+        let next = afterSaving
+        afterSaving = nil
+        // Without a place to save it, everything stays as it is.
+        guard let url else { return }
+        name = url.deletingPathExtension().lastPathComponent
+        isSaved = true
+        if let next { go(next) }
+    }
+
+    private static var root: UIViewController? {
+        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first
+    }
+
+    /// A question or a message can't be shown while a picker is still on its way out.
+    private func sheetsGone() async {
+        for _ in 0..<40 where Self.root?.presentedViewController != nil { try? await Task.sleep(for: .milliseconds(50)) }
     }
 
     // MARK: Saving
@@ -144,7 +152,6 @@ final class ProjectModel: ObservableObject {
                     return url
                 }.value
                 afterSaving = next
-                saved = nil
                 sheet = .saveProject(url)
             } catch { editor.message = "Couldn't save the project. \(error.localizedDescription)" }
         }

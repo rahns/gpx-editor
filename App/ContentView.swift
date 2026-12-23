@@ -8,7 +8,6 @@ struct ContentView: View {
     @ObservedObject var studio: StudioModel
     @ObservedObject var project: ProjectModel
     @State private var half = Half.points
-    @State private var lastSheet: ProjectModel.Sheet?
     /// The points changed since the video last heard of them.
     @State private var changed = false
 
@@ -40,16 +39,16 @@ struct ContentView: View {
                 studio.pause()
             }
         }
-        .sheet(item: $project.sheet, onDismiss: { project.sheetGone(lastSheet) }) { s in
+        .sheet(item: $project.sheet) { s in
             Group {
                 switch s {
                 case .openGPX: DocumentPicker { project.picked($0) }
                 case .openProject: DocumentPicker(types: DocumentPicker.projects) { project.picked($0) }
-                case .saveGPX(let url), .saveProject(let url): DocumentSaver(file: url) { project.saved($0) }
+                case .saveGPX(let url): DocumentSaver(file: url) { project.savedGPX($0) }
+                case .saveProject(let url): DocumentSaver(file: url) { project.savedProject($0) }
                 }
             }
             .ignoresSafeArea()
-            .onAppear { lastSheet = s }
         }
         .alert("GPX to Reel", isPresented: Binding(get: { (model.message ?? studio.message) != nil },
                                                     set: { if !$0 { model.message = nil; studio.message = nil } })) {

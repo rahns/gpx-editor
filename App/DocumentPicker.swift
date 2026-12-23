@@ -15,12 +15,15 @@ struct DocumentPicker: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
         picker.delegate = context.coordinator
+        DocumentPicker.Coordinator.current = context.coordinator
         return picker
     }
 
     func updateUIViewController(_ picker: UIDocumentPickerViewController, context: Context) {}
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        /// The picker doesn't hold on to it, and SwiftUI lets go once the sheet closes, which can be before the file is handed over.
+        @MainActor static var current: Coordinator?
         private let finished: (URL?) -> Void
 
         init(_ finished: @escaping (URL?) -> Void) { self.finished = finished }
@@ -42,6 +45,7 @@ struct DocumentSaver: UIViewControllerRepresentable {
         let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
         picker.shouldShowFileExtensions = true
         picker.delegate = context.coordinator
+        DocumentPicker.Coordinator.current = context.coordinator
         return picker
     }
 
