@@ -26,7 +26,7 @@ final class MapCache: @unchecked Sendable {
     static let shared = MapCache()
 
     /// In megabytes.
-    static let limits = [250, 500, 1000, 2000, 5000, 10_000, 20_000]
+    static let limits = [250, 500, 1000, 2000, 5000]
     static let usualLimit = 5000
     private static let limitKey = "mapCacheLimit"
     private static let oldest: TimeInterval = 30 * 24 * 3600
@@ -42,14 +42,15 @@ final class MapCache: @unchecked Sendable {
 
     var limit: Int {
         let v = UserDefaults.standard.integer(forKey: Self.limitKey)
-        return v > 0 ? v : Self.usualLimit
+        // Larger ones could be chosen once.
+        return v > 0 ? min(v, Self.limits.last!) : Self.usualLimit
     }
 
     private init() {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         folder = caches.appendingPathComponent("MapPictures", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let set = UserDefaults.standard.integer(forKey: Self.limitKey), limit = set > 0 ? set : Self.usualLimit
+        let set = UserDefaults.standard.integer(forKey: Self.limitKey), limit = set > 0 ? min(set, Self.limits.last!) : Self.usualLimit
         heights = URLCache(memoryCapacity: 8_000_000, diskCapacity: Self.heightBytes(limit), directory: caches.appendingPathComponent("Heights", isDirectory: true))
         queue.async { self.trim() }
     }

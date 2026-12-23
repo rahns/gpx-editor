@@ -19,8 +19,8 @@ final class ModelLook: XCTestCase {
                     let area = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[2].x - p[0].x) * (p[1].y - p[0].y)
                     guard abs(area) > 1e-9 else { continue }
                     let xs = p.map(\.x), ys = p.map(\.y)
-                    for y in max(0, Int(ys.min()!))...min(n - 1, max(0, Int(ys.max()!) + 1)) {
-                        for x in max(0, Int(xs.min()!))...min(n - 1, max(0, Int(xs.max()!) + 1)) {
+                    for y in min(n - 1, max(0, Int(ys.min()!)))...min(n - 1, max(0, Int(ys.max()!) + 1)) {
+                        for x in min(n - 1, max(0, Int(xs.min()!)))...min(n - 1, max(0, Int(xs.max()!) + 1)) {
                             let X = Double(x) + 0.5, Y = Double(y) + 0.5
                             let b = ((X - p[0].x) * (p[2].y - p[0].y) - (p[2].x - p[0].x) * (Y - p[0].y)) / area
                             let c = ((p[1].x - p[0].x) * (Y - p[0].y) - (X - p[0].x) * (p[1].y - p[0].y)) / area, a = 1 - b - c

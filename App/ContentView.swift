@@ -6,8 +6,9 @@ struct ContentView: View {
 
     @ObservedObject var model: EditorModel
     @ObservedObject var studio: StudioModel
+    @ObservedObject var project: ProjectModel
     @State private var half = Half.points
-    @State private var importing = false
+    @State private var lastSheet: ProjectModel.Sheet?
     /// The points changed since the video last heard of them.
     @State private var changed = false
 
@@ -39,22 +40,27 @@ struct ContentView: View {
                 studio.pause()
             }
         }
-        .sheet(isPresented: $importing) {
-            DocumentPicker { url in
-                importing = false
-                if let url { model.requestOpen(url) }
+        .sheet(item: $project.sheet, onDismiss: { project.sheetGone(lastSheet) }) { s in
+            Group {
+                switch s {
+                case .openGPX: DocumentPicker { project.picked($0) }
+                case .openProject: DocumentPicker(types: DocumentPicker.projects) { project.picked($0) }
+                case .saveGPX(let url), .saveProject(let url): DocumentSaver(file: url) { project.saved($0) }
+                }
             }
             .ignoresSafeArea()
+            .onAppear { lastSheet = s }
         }
         .alert("GPX to Reel", isPresented: Binding(get: { (model.message ?? studio.message) != nil },
                                                     set: { if !$0 { model.message = nil; studio.message = nil } })) {
             Button("OK") {}
         } message: { Text(model.message ?? studio.message ?? "") }
-        .confirmationDialog("Open another file?", isPresented: Binding(get: { model.fileWaiting != nil }, set: { if !$0 { model.fileWaiting = nil } }),
-                            titleVisibility: .visible, presenting: model.fileWaiting) { url in
-            Button("Discard Edits and Open", role: .destructive) { model.open(url) }
+        .confirmationDialog("Save this project first?", isPresented: Binding(get: { project.asking != nil }, set: { if !$0 { project.asking = nil } }),
+                            titleVisibility: .visible, presenting: project.asking) { next in
+            Button("Save Project…") { project.saveFirst(next) }
+            Button("Don't Save", role: .destructive) { project.discard(next) }
             Button("Cancel", role: .cancel) {}
-        } message: { _ in Text("Your edits to the points of \(model.fileName) haven't been exported and will be lost.") }
+        } message: { _ in Text("Without saving, your edits to \(model.fileName) and what you chose for its video will be lost.") }
     }
 
     private func tellStudio() {
@@ -63,26 +69,21 @@ struct ContentView: View {
         studio.update(model.document, file: model.fileName)
     }
 
-    private func open() {
-        studio.pause()
-        importing = true
-    }
-
     @ViewBuilder private var points: some View {
         if model.document != nil {
-            PointEditorView(model: model, studio: studio, open: open)
+            PointEditorView(model: model, studio: studio, project: project)
         } else {
             WelcomeView(studio: studio, busy: model.busy, symbol: "point.topleft.down.to.point.bottomright.curvepath", title: "Edit a GPX file",
-                        text: "Open a file to see its points on a map, then move, add, change or delete them.", open: open)
+                        text: "Open a file to see its points on a map, then move, add, change or delete them.", project: project)
         }
     }
 
     @ViewBuilder private var video: some View {
         if model.document != nil {
-            StudioView(studio: studio, fileName: model.fileName, waiting: changed, open: open, editPoints: { half = .points })
+            StudioView(studio: studio, fileName: model.fileName, waiting: changed, project: project, editPoints: { half = .points })
         } else {
             WelcomeView(studio: studio, busy: model.busy, symbol: "globe.europe.africa.fill", title: "Turn your trip into a reel",
-                        text: "Open a GPX file from Polarsteps, Strava, Garmin or any other app and watch your route come alive.", open: open)
+                        text: "Open a GPX file from Polarsteps, Strava, Garmin or any other app and watch your route come alive.", project: project)
         }
     }
 }
@@ -94,7 +95,7 @@ private struct WelcomeView: View {
     let symbol: String
     let title: String
     let text: String
-    let open: () -> Void
+    let project: ProjectModel
     @State private var showingAbout = false
 
     var body: some View {
@@ -103,8 +104,10 @@ private struct WelcomeView: View {
                 Image(systemName: symbol).font(.system(size: 56)).foregroundStyle(.tint).accessibilityHidden(true)
                 Text(title).font(.title2.weight(.bold)).multilineTextAlignment(.center)
                 Text(text).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                Button(action: open) { Text("Open GPX File").font(.headline).frame(minWidth: 200) }
+                Button { project.open(.openGPX) } label: { Text("Open GPX File").font(.headline).frame(minWidth: 200) }
                     .buttonStyle(.borderedProminent).controlSize(.large)
+                Button { project.open(.openProject) } label: { Text("Open Project").font(.headline).frame(minWidth: 200) }
+                    .buttonStyle(.bordered).controlSize(.large)
                 Button("About") { showingAbout = true }.font(.subheadline).padding(.top, 4)
             }
         }

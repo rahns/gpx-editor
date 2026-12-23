@@ -11,6 +11,14 @@ struct StudioOptions: View {
     @State private var pickingFile = false
     @State private var addingCountry = false
     @State private var openLeg: UInt32?
+    @State private var lookWaiting: LookWaiting?
+    @State private var resetting = false
+
+    private struct LookWaiting {
+        let look: VideoPreset
+        /// What was changed by hand, and would be changed again.
+        let changes: [String]
+    }
 
     init(studio: StudioModel, tab: StudioView.Tab, board: Storyboard) {
         self.studio = studio
@@ -86,9 +94,8 @@ struct StudioOptions: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 98), spacing: 10)], spacing: 10) {
                 ForEach(VideoPreset.allCases, id: \.self) { p in
                     Button {
-                        var s = studio.settings
-                        p.apply(to: &s)
-                        studio.settings = s
+                        let changes = p.replaces(s, since: studio.look)
+                        if changes.isEmpty { studio.apply(p) } else { lookWaiting = .init(look: p, changes: changes) }
                     } label: {
                         VStack(spacing: 8) {
                             Image(systemName: p.symbol).font(.system(size: 24)).frame(height: 30).accessibilityHidden(true)
@@ -100,17 +107,29 @@ struct StudioOptions: View {
                     .buttonStyle(.plain)
                 }
             }
+            .alert("Replace Your Changes?", isPresented: Binding(get: { lookWaiting != nil }, set: { if !$0 { lookWaiting = nil } }), presenting: lookWaiting) { w in
+                Button("Use \(w.look.title)", role: .destructive) { studio.apply(w.look) }
+                Button("Cancel", role: .cancel) {}
+            } message: { w in Text("This look changes what you set yourself: \(Self.list(w.changes)).") }
             .listRowInsets(EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
         } footer: {
             Text("A starting point: each sets the map, colours, camera and text. Your title and format stay, and everything can still be changed.")
         }
+        Section {
+            Button("Reset All Options", role: .destructive) { resetting = true }
+                .confirmationDialog("Reset all options?", isPresented: $resetting, titleVisibility: .visible) {
+                    Button("Reset All Options", role: .destructive) { studio.resetAll() }
+                } message: { Text("Every tab goes back to how it is in a new project, with the times, models, pins and names you gave to single stretches and points. The route stays. You can undo this.") }
+        }
+    }
+
+    /// The first few of them.
+    private static func list(_ names: [String]) -> String {
+        let shown = names.count > 6 ? names.prefix(5) + ["\(names.count - 5) more"] : names
+        return shown.count < 2 ? shown.joined() : shown.dropLast().joined(separator: ", ") + " and " + shown.last!
     }
 
     @ViewBuilder private var story: some View {
-        Section {
-            toggle("Overland: Never Show a Plane", \.overland).disabled(!s.automaticModel)
-        } footer: { Text(s.automaticModel ? "Long stretches go by car, bus or train and sea crossings by ship, unless you give a stretch its own model under Speed. Flights then count as 0."
-                : "This only changes guessed transport, and guessing is off under Traveller.") }
         Section {
             toggle("Light Up Countries", \.fillCountries)
             if s.fillCountries { color("Colour", \.fillColor) }
@@ -141,14 +160,14 @@ struct StudioOptions: View {
             ForEach(studio.journey.visits, id: \.country) { v in
                 if v.isAdded {
                     HStack {
-                        Text("\(v.flag) \(v.name)")
+                        Text("\(v.flag) \(studio.countryName(v.name, v.code))")
                         Spacer()
                         Button("Remove", role: .destructive) { studio.choices.addedCountries.remove(v.name) }
                             .buttonStyle(.borderless)
-                            .accessibilityLabel("Remove \(v.name)")
+                            .accessibilityLabel("Remove \(studio.countryName(v.name, v.code))")
                     }
                 } else {
-                    Toggle("\(v.flag) \(v.name)", isOn: Binding(get: { !studio.choices.hiddenCountries.contains(v.name) }, set: { on in
+                    Toggle("\(v.flag) \(studio.countryName(v.name, v.code))", isOn: Binding(get: { !studio.choices.hiddenCountries.contains(v.name) }, set: { on in
                         if on { studio.choices.hiddenCountries.remove(v.name) } else { studio.choices.hiddenCountries.insert(v.name) }
                     }))
                 }
@@ -172,6 +191,9 @@ struct StudioOptions: View {
             toggle("Country Names", \.countryNames)
             toggle("Major City Names", \.cityNames)
             if s.countryNames || s.cityNames { slide("Name Size", \.placeNameSize, 0.5...2, step: 0.05, Self.percent) }
+            if studio.hasLocalNames { toggle("Names in \(Self.language)", \.localNames) }
+        } footer: {
+            if studio.hasLocalNames { Text("Writes countries and cities the way your phone's language does, instead of in English. Apple's own labels follow the phone either way.") }
         }
         Section {
             toggle("Round Earth", \.globe)
@@ -186,6 +208,12 @@ struct StudioOptions: View {
             Toggle("Wi‑Fi Only", isOn: $connection.wifiOnly)
         } footer: { Text("Loads no new maps for the preview or a video on mobile data or a hotspot. The map for editing points still uses mobile data.") }
         MapCacheSection()
+    }
+
+    /// The phone's language, in English like the rest of the app.
+    private static var language: String {
+        let code = Locale.preferredLanguages.first.flatMap { Locale(identifier: $0).language.languageCode?.identifier }
+        return code.flatMap { Locale(identifier: "en_GB").localizedString(forLanguageCode: $0) } ?? "the Phone's Language"
     }
 
     @ViewBuilder private var camera: some View {
@@ -265,6 +293,7 @@ struct StudioOptions: View {
         case .model:
             Section {
                 toggle("Guess the Transport", \.automaticModel)
+                toggle("Never Show a Plane", \.overland).disabled(!s.automaticModel)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 8)], spacing: 8) {
                     ForEach(ModelKind.allCases, id: \.self) { k in
                         let chosen = !s.automaticModel && s.model == k
@@ -275,7 +304,7 @@ struct StudioOptions: View {
                             studio.settings = s
                         } label: {
                             VStack(spacing: 3) {
-                                Image(uiImage: ModelPictures.image(k, s.markerColor)).resizable().aspectRatio(contentMode: .fit).frame(height: 50).accessibilityHidden(true)
+                                ModelPicture(kind: k, color: s.markerColor).frame(height: 50).accessibilityHidden(true)
                                 Text(k.title).font(.caption2).lineLimit(1).minimumScaleFactor(0.8)
                             }
                             .padding(6)
@@ -290,6 +319,7 @@ struct StudioOptions: View {
                 .listRowInsets(EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
             } header: { Text("Transport") } footer: {
                 Text(s.automaticModel ? "Each stretch gets a model by its distance and speed. Turn this off, or tap a model, to use one model for the whole trip."
+                    + (s.overland ? " Long stretches go by car, bus or train and sea crossings by ship, and flights count as 0." : "")
                     : "The whole trip uses the \(s.model.title) model, and nothing is guessed. A stretch can still have its own, under Speed.")
             }
             if studio.choices.ownModels > 0 {
@@ -393,19 +423,32 @@ struct StudioOptions: View {
                 if s.pins == .every { toggle("Number Points Without a Name", \.numberUnnamed) }
             }
         }
-        if s.pins != .none, s.pins != .distance, !route.stops.isEmpty {
+        if s.pins != .distance {
             Section {
-                ForEach(route.stops, id: \.self) { i in
+                ForEach(namable, id: \.self) { i in
                     let p = route.points[i]
-                    Picker(p.name ?? "", selection: studio.mark(p.id)) {
-                        Text("As Above").tag(RouteChoices.StopMark?.none)
-                        Text("Pin").tag(RouteChoices.StopMark?.some(.pin))
-                        Text("Dot").tag(RouteChoices.StopMark?.some(.dot))
-                        Text("Nothing").tag(RouteChoices.StopMark?.some(.nothing))
+                    HStack(spacing: 8) {
+                        PointNameField(studio: studio, point: p, placeholder: p.fileName ?? (i == 0 ? "Start" : i == route.points.count - 1 ? "Finish" : "Point \(i + 1)"))
+                        Picker("Marker", selection: studio.mark(p.id)) {
+                            Text("As Above").tag(RouteChoices.StopMark?.none)
+                            Text("Pin").tag(RouteChoices.StopMark?.some(.pin))
+                            Text("Dot").tag(RouteChoices.StopMark?.some(.dot))
+                            Text("Nothing").tag(RouteChoices.StopMark?.some(.nothing))
+                        }
+                        .labelsHidden().fixedSize()
                     }
                 }
-            } header: { Text("Each Place") }
+            } header: { Text("Each Point") } footer: {
+                Text("Tap a name to change it in the video. Leave it empty to get the file's own name back."
+                    + (namable.count < route.points.count ? " This route has \(VideoText.count(route.points.count)) points, so only those with a name and the two ends are listed. Name others in the GPX Editor." : ""))
+            }
         }
+    }
+
+    /// All points of a trip; of a recording with thousands, those that matter.
+    private var namable: [Int] {
+        guard route.points.count > 400 else { return Array(route.points.indices) }
+        return Set(route.stops + [0, route.points.count - 1]).sorted()
     }
 
     @ViewBuilder private var text: some View {
@@ -423,12 +466,19 @@ struct StudioOptions: View {
         Section {
             toggle("Distance", \.showDistance)
             if route.hasTimes { toggle("Date", \.showDate); toggle("Speed", \.showSpeed) }
-            if route.hasElevations { toggle("Elevation", \.showElevation); toggle("Elevation Profile", \.showProfile) }
+            if route.hasElevations { toggle("Elevation", \.showElevation) }
             toggle("Progress Bar", \.showProgress)
             pick("Place", \.infoPlace)
             slide("Size", \.infoSize, 0.5...1.8, step: 0.05, Self.percent)
             toggle("Miles and Feet", \.miles)
         } header: { Text("Numbers") }
+        Section {
+            toggle("Elevation Profile", \.showProfile)
+        } footer: {
+            Text(route.hasElevations ? "The ups and downs of the whole route, filled in as you travel."
+                : s.showProfile && studio.heightsMissing ? "Your file has no elevations, and the heights of the land couldn't be loaded. They come by themselves once there's a connection."
+                : "The ups and downs of the whole route, filled in as you travel. Your file has no elevations, so the height of the land is looked up online.")
+        }
         Section {
             Button("Hide All Text", systemImage: "eye.slash") {
                 var s = studio.settings
@@ -436,7 +486,7 @@ struct StudioOptions: View {
                 s.showProfile = false; s.showProgress = false; s.showSummary = false; s.names = .never
                 studio.settings = s
             }
-        } footer: { Text("For adding your own text later. Only the small Apple Maps credit stays, which Apple asks for.") }
+        } footer: { Text("For adding your own text later. Only Apple's small Maps logo stays, which Apple asks for.") }
     }
 
     @ViewBuilder private var format: some View {
@@ -461,6 +511,7 @@ struct StudioOptions: View {
             }
             if s.aspect.ratio < 0.7 { toggle("Keep Text Clear of App Buttons", \.clearOfButtons) }
         } footer: { Text("Instagram shows reels at 1080p and 30 frames per second.") }
+        MapDetailSection(studio: studio)
     }
 }
 
@@ -485,6 +536,56 @@ struct ValueSlider: View {
     }
 }
 
+/// A name that's only taken over once it's finished: every change makes the video's route anew.
+private struct PointNameField: View {
+    let studio: StudioModel
+    let point: RoutePoint
+    let placeholder: String
+    @State private var text: String
+    @FocusState private var focused: Bool
+
+    init(studio: StudioModel, point: RoutePoint, placeholder: String) {
+        self.studio = studio
+        self.point = point
+        self.placeholder = placeholder
+        _text = State(initialValue: point.name ?? "")
+    }
+
+    var body: some View {
+        TextField(placeholder, text: $text)
+            .focused($focused)
+            .submitLabel(.done)
+            .onSubmit(finish)
+            .onChange(of: focused) { _, now in if !now { finish() } }
+            .onDisappear(perform: finish)
+            // Undone, or changed in the other tab.
+            .onChange(of: point.name) { _, new in if !focused { text = new ?? "" } }
+    }
+
+    private func finish() {
+        guard text != point.name ?? "" else { return }
+        studio.rename(point, text)
+        if text.trimmingCharacters(in: .whitespaces).isEmpty { text = point.fileName ?? "" }
+    }
+}
+
+/// Whether a video waits for every last bit of map.
+struct MapDetailSection: View {
+    @ObservedObject var studio: StudioModel
+
+    var body: some View {
+        Section {
+            Picker("Map Detail", selection: $studio.settings.previewMap) {
+                Text("As in the Preview").tag(true)
+                Text("Full Quality").tag(false)
+            }
+        } footer: {
+            Text(studio.settings.previewMap ? "Uses the maps the preview uses. Works offline with what's on the phone already; online, it first gets what's missing."
+                : "Fetches every bit of map before it starts, sharper above 1080p. Needs a connection unless all of it is on the phone.")
+        }
+    }
+}
+
 /// Chooses a country to count although the file doesn't show it.
 private struct CountryPicker: View {
     let studio: StudioModel
@@ -493,11 +594,11 @@ private struct CountryPicker: View {
 
     var body: some View {
         let all = studio.otherCountries
-        let found = search.isEmpty ? all : all.filter { $0.name.localizedStandardContains(search) }
+        let found = search.isEmpty ? all : all.filter { $0.name.localizedStandardContains(search) || studio.countryName($0.name, $0.code).localizedStandardContains(search) }
         NavigationStack {
             List {
                 ForEach(found, id: \.name) { c in
-                    Button("\(c.flag) \(c.name)") {
+                    Button("\(c.flag) \(studio.countryName(c.name, c.code))") {
                         studio.choices.hiddenCountries.remove(c.name)
                         studio.choices.addedCountries.insert(c.name)
                         dismiss()

@@ -88,6 +88,7 @@ struct GPXDocument: Sendable {
     }
 
     func name(of point: GPXPoint) -> String? {
-        names[point.id] ?? links[point.id].flatMap { names[$0] }
+        // The waypoint's name comes first: that's the one a person gave, as with the steps of a Polarsteps trip.
+        links[point.id].flatMap { names[$0] } ?? names[point.id]
     }
 }

@@ -4,7 +4,7 @@ import SwiftUI
 struct PointEditorView: View {
     @ObservedObject var model: EditorModel
     let studio: StudioModel
-    let open: () -> Void
+    let project: ProjectModel
     @State private var showingList = false
     @State private var showingAbout = false
     @State private var editing: PointRef?
@@ -32,7 +32,7 @@ struct PointEditorView: View {
     private var topBar: some View {
         HStack(spacing: 8) {
             Menu {
-                Button("Open File…", systemImage: "folder", action: open)
+                ProjectMenu(project: project)
                 Divider()
                 Button("Show Everything", systemImage: "arrow.up.left.and.arrow.down.right") { model.look(at: .everything) }
                 Toggle("Satellite Map", systemImage: "globe", isOn: $model.satellite)
@@ -58,7 +58,7 @@ struct PointEditorView: View {
                     .disabled(model.editor?.undoLabel == nil)
                 icon("Redo", "arrow.uturn.forward") { model.redo() }
                     .disabled(model.editor?.redoLabel == nil)
-                icon("Export GPX", "square.and.arrow.up") { model.prepareExport() }
+                icon("Share GPX", "square.and.arrow.up") { model.prepareExport() }
             }
             .background(.regularMaterial, in: .rect(cornerRadius: 14))
         }

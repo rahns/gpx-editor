@@ -18,6 +18,8 @@ struct RouteChoices: Equatable, Sendable {
     var legs: [UInt32: Leg] = [:]
     /// Named stops that don't follow the general choice of pin, by point id.
     var marks: [UInt32: StopMark] = [:]
+    /// Names given by hand for the video, by point id.
+    var names: [UInt32: String] = [:]
     /// Stretches with a model of their own.
     var ownModels: Int { legs.values.filter { $0.model != nil }.count }
 
@@ -44,6 +46,7 @@ extension RouteChoices {
         var hidden: [Int]
         var legs: [Leg]
         var marks: [String: String]
+        var names: [String: String]?
         var countries: [String]?
         var added: [String]?
         var from: Double
@@ -52,12 +55,13 @@ extension RouteChoices {
 
     private static func key(_ p: GPXPoint) -> String { "\(p.lat) \(p.lon) \(p.time.isNaN ? 0 : p.time)" }
 
-    func saved(_ d: GPXDocument, file: String) -> Saved {
+    func saved(_ d: GPXDocument?, file: String) -> Saved {
         var keys: [UInt32: String] = [:]
-        for l in d.lists { for p in l.points where legs[p.id] != nil || marks[p.id] != nil { keys[p.id] = Self.key(p) } }
+        for l in d?.lists ?? [] { for p in l.points where legs[p.id] != nil || marks[p.id] != nil || names[p.id] != nil { keys[p.id] = Self.key(p) } }
         return Saved(file: file, hidden: hiddenLists.sorted(), legs: legs.compactMap { id, l in
             keys[id].map { Saved.Leg(point: $0, model: l.model?.rawValue, seconds: l.seconds, zoom: l.zoom) }
-        }, marks: Dictionary(marks.compactMap { id, m in keys[id].map { ($0, m.rawValue) } }, uniquingKeysWith: { a, _ in a }), countries: hiddenCountries.sorted(), added: addedCountries.sorted(), from: from, to: to)
+        }, marks: Dictionary(marks.compactMap { id, m in keys[id].map { ($0, m.rawValue) } }, uniquingKeysWith: { a, _ in a }),
+        names: Dictionary(names.compactMap { id, n in keys[id].map { ($0, n) } }, uniquingKeysWith: { a, _ in a }), countries: hiddenCountries.sorted(), added: addedCountries.sorted(), from: from, to: to)
     }
 
     init(_ s: Saved, _ d: GPXDocument) {
@@ -68,11 +72,14 @@ extension RouteChoices {
         from = min(max(s.from, 0), 1)
         to = min(max(s.to, from), 1)
         let legs = Dictionary(s.legs.map { ($0.point, $0) }, uniquingKeysWith: { a, _ in a })
-        guard !legs.isEmpty || !s.marks.isEmpty else { return }
-        for l in d.lists { for p in l.points {
+        let given = s.names ?? [:]
+        guard !legs.isEmpty || !s.marks.isEmpty || !given.isEmpty else { return }
+        // Waypoints that only repeat a point have the same place and time.
+        for l in d.lists { for p in l.points where !p.flags.contains(.linkedCopy) {
             let k = Self.key(p)
             if let g = legs[k] { self.legs[p.id] = Leg(model: g.model.flatMap(ModelKind.init), seconds: g.seconds, zoom: g.zoom) }
             if let m = s.marks[k].flatMap(StopMark.init) { marks[p.id] = m }
+            if let n = given[k] { names[p.id] = n }
         } }
     }
 }
@@ -85,6 +92,8 @@ struct RoutePoint: Sendable {
     var elevation: Double
     var time: Double
     var name: String?
+    /// The name without the one given by hand.
+    var fileName: String?
     /// Metres from the start.
     var distance = 0.0
 }
@@ -139,6 +148,10 @@ struct Route: Sendable {
             }
         }
         if d.lists[used[0]].isLine { nameFromWaypoints(d, used) }
+        for i in points.indices {
+            points[i].fileName = points[i].name
+            if let own = choices.names[points[i].id] { points[i].name = own }
+        }
 
         // Trim, keeping at least two points.
         let n = points.count
@@ -158,7 +171,8 @@ struct Route: Sendable {
         title = d.lists[used[0]].title
     }
 
-    /// Waypoints in many files mark places along the track; the nearest track point takes their name.
+    /// Waypoints in many files mark places along the track, and carry the names people gave them; the track point that
+    /// belongs to each takes its name. That's the one at the same moment, or else the nearest that isn't taken yet.
     private mutating func nameFromWaypoints(_ d: GPXDocument, _ used: [Int]) {
         let marks = d.lists.filter { !$0.isLine }.flatMap(\.points).filter { !$0.flags.contains(.linkedCopy) && d.names[$0.id] != nil }
         guard !marks.isEmpty else { return }
@@ -168,14 +182,30 @@ struct Route: Sendable {
             shapes.append((ListGeometry(d.lists[l]), offset))
             offset += d.lists[l].points.count
         }
+        var moments: [Int: Int] = [:]
+        if marks.contains(where: { !$0.time.isNaN }) {
+            for (i, p) in points.enumerated() where !p.time.isNaN && moments[Int(p.time.rounded())] == nil { moments[Int(p.time.rounded())] = i }
+        }
+        // Some have the name of a waypoint that repeats them already.
+        var taken = Set(points.indices.filter { d.links[points[$0].id].map { d.names[$0] != nil } ?? false })
+        func away(_ i: Int, _ w: GPXPoint) -> Double { Geo.distance(points[i].lat, points[i].lon, w.lat, w.lon) }
         for w in marks.prefix(2000) {
-            let (x, y) = Geo.project(w.lat, w.lon)
-            let reach = 1000 * Geo.mapPointsPerMetre(w.lat)
-            var best: (Int, Double)?
-            for (g, offset) in shapes {
-                if let hit = g.nearestPoint(x, y, within: best?.1 ?? reach) { best = (hit.index + offset, hit.distance) }
+            var found: Int?
+            if !w.time.isNaN, let i = moments[Int(w.time.rounded())], !taken.contains(i), away(i, w) < 1000 { found = i }
+            if found == nil {
+                let (x, y) = Geo.project(w.lat, w.lon)
+                let reach = 1000 * Geo.mapPointsPerMetre(w.lat)
+                var best: (Int, Double)?
+                for (g, offset) in shapes {
+                    if let hit = g.nearestPoint(x, y, within: best?.1 ?? reach) { best = (hit.index + offset, hit.distance) }
+                }
+                found = best?.0
+                // Somewhere visited twice: the other visit is the second waypoint's.
+                if let i = found, taken.contains(i), points.count <= 5000 { found = points.indices.first { !taken.contains($0) && away($0, w) < 30 } }
             }
-            if let best, points[best.0].name == nil { points[best.0].name = d.names[w.id] }
+            guard let i = found, !taken.contains(i) else { continue }
+            // A track point's own name only makes way for a waypoint in the very same place.
+            if points[i].name == nil || away(i, w) < 30 { points[i].name = d.names[w.id]; taken.insert(i) }
         }
     }
 

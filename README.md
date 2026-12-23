@@ -2,9 +2,10 @@
 
 A native iPhone app that edits GPX files and turns them into animated map videos for Instagram and the like. iOS 18 or later.
 
-It has two tabs, which work on the same open file.
+It has two tabs, which work on the same project: a GPX file and the video made from it. A project can be saved as one `.gpxreel`
+file, with the route and every setting, and opened again later. Before anything unsaved is replaced, the app asks.
 
-**GPX Editor:** move, add and delete points on a map, change names, elevations and times, and export the result. The original
+**GPX Editor:** move, add and delete points on a map, change names, elevations and times, and save the result as a new GPX file. The original
 file is never changed.
 
 **Video Editor:**
@@ -12,13 +13,19 @@ file is never changed.
 - **Map:** satellite, hybrid, standard or muted, with 3D terrain and a round Earth seen from space by day, sunset or night.
   Borders, country names and major cities can each be turned on or off.
 - **The story of the trip:** countries light up as you enter them, with a flag at every border, counters for days and
-  countries, and the big numbers at the start and the end. Overland mode never shows a plane.
-- **Traveller:** 3D vehicles and people, flat icons, or your own PNG or JPG. Each stretch can have its own.
+  countries, and the big numbers at the start and the end.
+- **Traveller:** 3D vehicles and people, flat icons, or your own PNG or JPG. Each stretch can have its own, and planes can be
+  ruled out for an overland trip.
 - **Speed:** a time for the whole trip, or for any stretch between two points.
-- **Camera, line, points and text:** zoom, tilt, north up, colours, pins or dots or nothing, names, fonts.
+- **Camera, line, points and text:** zoom, tilt, north up, colours, pins or dots or nothing, names, fonts, and an
+  elevation profile that fills in along the way. Points take the names of the waypoints that belong to them, as in Polarsteps
+  exports, or any name typed in.
 - **Format:** 9:16, 4:5, 1:1 or 16:9, as one video or a clip per stretch, ready to cut photos in between.
 
-A live preview shows every change, including edits made to the points.
+A live preview shows every change, including edits made to the points, and can fill the screen. Every change can be undone.
+
+**Map detail:** by default a video uses the maps the preview uses. That works offline with whatever is on the phone; online, what's
+missing is loaded first. Full Quality fetches every bit of map before it starts, and is sharper above 1080p.
 
 **Making the video in the background:** the map loads first, with the app open, because iOS only gives out map pictures while
 an app is on the screen. After that other apps can be used. On iOS 26 the video carries on until it's done, with its progress in
@@ -31,7 +38,8 @@ Apple allows only temporary storage. They can be cleared there too.
 ## What leaves the phone
 
 The GPX file stays on the phone. To draw the map, the app asks Apple for map pictures and
-[AWS Open Data](https://registry.opendata.aws/terrain-tiles/) for terrain heights, so both see which areas are shown.
+[AWS Open Data](https://registry.opendata.aws/terrain-tiles/) for terrain heights (also for the elevation profile of a file without
+elevations), so both see which areas are shown.
 Wi‑Fi Only stops these downloads on mobile data and hotspots; without it, making a video there asks first.
 
 ## Limits

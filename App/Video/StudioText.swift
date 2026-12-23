@@ -184,18 +184,45 @@ extension TripTotal {
     }
 }
 
-/// Pictures of the models for buttons, drawn once for each colour.
-@MainActor
+/// Pictures of the models for buttons, drawn once for each colour and never on the main thread: there are thousands of
+/// little triangles in the people.
 enum ModelPictures {
-    private static var made: [String: UIImage] = [:]
+    private final class Box: @unchecked Sendable {
+        let lock = NSLock()
+        var made: [String: UIImage] = [:]
+    }
 
-    static func image(_ kind: ModelKind, _ color: RGB) -> UIImage {
-        let key = "\(kind.rawValue) \(color.hex)"
-        if let i = made[key] { return i }
-        // The colour picker runs through many colours while it's dragged.
-        if made.count > 120 { made = [:] }
+    private static let box = Box()
+
+    private static func key(_ kind: ModelKind, _ color: RGB) -> String { "\(kind.rawValue) \(color.hex)" }
+
+    static func ready(_ kind: ModelKind, _ color: RGB) -> UIImage? {
+        box.lock.lock()
+        defer { box.lock.unlock() }
+        return box.made[key(kind, color)]
+    }
+
+    static func make(_ kind: ModelKind, _ color: RGB) async -> UIImage {
+        if let i = ready(kind, color) { return i }
+        return await Task.detached(priority: .userInitiated) {
+            let image = draw(kind, color)
+            keep(image, key(kind, color))
+            return image
+        }.value
+    }
+
+    private static func keep(_ image: UIImage, _ key: String) {
+        box.lock.lock()
+        defer { box.lock.unlock() }
+        if box.made.count > 150 { box.made = [:] }
+        box.made[key] = image
+    }
+
+    private static func draw(_ kind: ModelKind, _ color: RGB) -> UIImage {
         let side = 56.0, icon = ModelIcon(kind, color: color)
-        let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { c in
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 3
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { c in
             let g = c.cgContext
             g.setLineWidth(0.3)
             for s in icon.shapes {
@@ -211,7 +238,30 @@ enum ModelPictures {
                 g.drawPath(using: .fillStroke)
             }
         }
-        made[key] = image
-        return image
+    }
+}
+
+struct ModelPicture: View {
+    let kind: ModelKind
+    let color: RGB
+    @State private var image: UIImage?
+
+    init(kind: ModelKind, color: RGB) {
+        self.kind = kind
+        self.color = color
+        _image = State(initialValue: ModelPictures.ready(kind, color))
+    }
+
+    var body: some View {
+        ZStack {
+            if let image { Image(uiImage: image).resizable().aspectRatio(contentMode: .fit) } else { Color.clear }
+        }
+        .task(id: color) {
+            // The colour picker runs through many colours while it's dragged.
+            if image != nil, ModelPictures.ready(kind, color) == nil { try? await Task.sleep(for: .seconds(0.25)) }
+            guard !Task.isCancelled else { return }
+            let new = await ModelPictures.make(kind, color)
+            if !Task.isCancelled { image = new }
+        }
     }
 }

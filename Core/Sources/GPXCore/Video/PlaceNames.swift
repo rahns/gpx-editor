@@ -16,6 +16,10 @@ struct PlaceNames: Sendable {
 
     private init(places: [Place]) { self.places = places }
 
+    func renamed(_ name: (Place) -> String) -> PlaceNames {
+        PlaceNames(places: places.map { Place(name: name($0), x: $0.x, y: $0.y, from: $0.from, to: $0.to, isCountry: $0.isCountry, isCapital: $0.isCapital) })
+    }
+
     init(_ data: Data) {
         places = String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap { line in
             let c = line.split(separator: "\t").map(String.init)

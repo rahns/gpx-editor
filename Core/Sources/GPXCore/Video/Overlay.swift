@@ -30,6 +30,8 @@ enum OverlayItem: Sendable {
     case text(Text)
     /// A shade across the whole width, from clear at `from` to full at `to`.
     case shade(from: Double, to: Double, ink: Ink)
+    /// Apple's own Maps logo, as it stands on every one of its maps. `y` is its middle, `x` its left end.
+    case logo(x: Double, y: Double, height: Double, ink: Ink, shadow: Bool)
 }
 
 /// Lays out everything written on the video.
@@ -46,6 +48,7 @@ struct OverlayLayout {
     /// Where a spot on the ground is on screen, or nil if a hill is in front of it.
     let spot: (Double, Double, Double) -> (x: Double, y: Double, depth: Double)?
     let traveller: (x: Double, y: Double, size: Double)?
+    let local: LocalNames?
 
     private(set) var items: [OverlayItem] = []
 
@@ -62,8 +65,8 @@ struct OverlayLayout {
     static func build(_ board: Storyboard, _ view: CameraView, _ time: Double, _ here: Storyboard.Place, _ metres: Double,
                       measure: @escaping (String, Double, OverlayItem.Weight) -> Double,
                       spot: @escaping (Double, Double, Double) -> (x: Double, y: Double, depth: Double)?,
-                      traveller: (x: Double, y: Double, size: Double)?, direction: Double) -> [OverlayItem] {
-        var l = OverlayLayout(board: board, view: view, time: time, here: here, metres: metres, measure: measure, spot: spot, traveller: traveller)
+                      traveller: (x: Double, y: Double, size: Double)?, direction: Double, local: LocalNames? = nil) -> [OverlayItem] {
+        var l = OverlayLayout(board: board, view: view, time: time, here: here, metres: metres, measure: measure, spot: spot, traveller: traveller, local: local)
         l.pins()
         l.marker(direction)
         l.names()
@@ -283,7 +286,7 @@ struct OverlayLayout {
         return out
     }
 
-    private var hasProfile: Bool { s.showProfile && board.route.hasElevations && board.profile.count > 2 }
+    private var hasProfile: Bool { s.showProfile && board.profile.count > 2 }
     private var hasPanel: Bool { !stats.isEmpty || hasProfile || s.showProgress }
     private var k: Double { u * s.infoSize }
     private var panelHeight: Double {
@@ -400,7 +403,8 @@ struct OverlayLayout {
         let age = time - max(e.time, start), alpha = smooth(age / 0.3) * smooth((2.4 - age) / 0.4)
         guard alpha > 0.01 else { return }
         let size = 74 * u, top = edge.top + (s.infoPlace == .top && hasPanel ? panelHeight + 40 * u : 0) - (1 - smooth(age / 0.35)) * 40 * u
-        let string = e.visit.flag.isEmpty ? e.visit.name : e.visit.flag + "  " + e.visit.name
+        let name = local?.country(e.visit.name, code: e.visit.code) ?? e.visit.name
+        let string = e.visit.flag.isEmpty ? name : e.visit.flag + "  " + name
         let (text, fitted) = fit(string, size, .heavy, w - 2 * edge.side - 90 * u)
         let wide = max(measure(text, fitted, .heavy), 260 * u) + 90 * u, high = 176 * u
         let paper = s.textLook == .dark || s.textLook == .clear ? Ink(RGB(0x10131A), 0.62) : Ink(.white, 0.94), print = s.textLook == .light ? RGB(0x14171F) : .white
@@ -409,9 +413,11 @@ struct OverlayLayout {
         write("Country \(e.number)", w / 2, top + 132 * u, 32 * u, .semibold, Ink(print, 0.75 * alpha), shadow: false)
     }
 
-    /// Apple asks for its maps to be credited wherever they're shown.
+    /// Apple asks for its maps to be credited wherever they're shown. Dark on a light map and light on a dark one, as Apple does it.
     private mutating func credit() {
-        write("Apple Maps", 22 * u, h - 24 * u, 22 * u, .semibold, Ink(.white, 0.75), .left)
+        let shaded = items.contains { if case .shade(_, let to, let ink) = $0 { to > h * 0.9 && ink.alpha > 0.2 } else { false } }
+        let onLight = !shaded && (s.mapStyle == .standard || s.mapStyle == .muted) && !s.dark && view.farOut < 0.3
+        items.append(.logo(x: 24 * u, y: h - 32 * u, height: 32 * u, ink: onLight ? Ink(RGB(0x4A4A4E), 0.92) : Ink(.white, 0.92), shadow: !onLight))
     }
 }
 

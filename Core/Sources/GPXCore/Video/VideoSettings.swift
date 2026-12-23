@@ -72,6 +72,8 @@ struct VideoSettings: Codable, Equatable, Sendable {
     var resolution = 1080
     var fps = 30
     var hevc = true
+    /// Draws videos with the map as the preview has it, instead of fetching every last detail first.
+    var previewMap = true
 
     // Map
     var mapStyle = MapStyle.satellite
@@ -87,6 +89,8 @@ struct VideoSettings: Codable, Equatable, Sendable {
     var countryNames = false
     var cityNames = false
     var placeNameSize = 1.0
+    /// Names in the phone's language rather than in English.
+    var localNames = true
 
     // Speed. Seconds, all of them.
     var timing = Timing.balanced
@@ -253,6 +257,42 @@ enum VideoPreset: String, CaseIterable, Sendable {
         case .simple: "scribble.variable"
         }
     }
+
+    /// Names of what someone changed by hand since `last`, the settings as a look left them, that this look would change again.
+    func replaces(_ now: VideoSettings, since last: VideoSettings?) -> [String] {
+        var then = now
+        apply(to: &then)
+        // From before the app kept track: it was probably the look that's closest.
+        let last = last ?? Self.allCases.map { p in var s = now; p.apply(to: &s); return s }.min { Self.changes(now, $0).count < Self.changes(now, $1).count }!
+        let mine = Set(Self.changes(now, last)), lost = Set(Self.changes(now, then)).intersection(mine)
+        var names: [String] = []
+        for (key, name) in Self.names where lost.contains(key) && !names.contains(name) { names.append(name) }
+        return names
+    }
+
+    private static func changes(_ a: VideoSettings, _ b: VideoSettings) -> [String] {
+        func fields(_ s: VideoSettings) -> [String: NSObject] {
+            ((try? JSONSerialization.jsonObject(with: JSONEncoder().encode(s))) as? [String: Any] ?? [:]).compactMapValues { $0 as? NSObject }
+        }
+        let x = fields(a), y = fields(b)
+        return names.map(\.key).filter { x[$0] != y[$0] }
+    }
+
+    /// Everything a look can change, as the options call it.
+    static let names: [(key: String, name: String)] = [
+        ("mapStyle", "Map"), ("dark", "Dark Map"), ("terrain", "3D Landscape"), ("terrainScale", "Height of Hills"), ("sky", "Sky"), ("stars", "Stars"),
+        ("borders", "Borders"), ("borderColor", "Border Colour"), ("countryNames", "Country Names"), ("cityNames", "Major City Names"),
+        ("northUp", "Turn with the Route"), ("camera", "Camera"), ("tilt", "Tilt"), ("zoom", "Zoom"), ("autoZoom", "Closer on Short Stretches"),
+        ("rotation", "Rotation"), ("smoothness", "Smoothness"), ("timing", "Speed"), ("stopHold", "Pause at Stops"), ("intro", "Opening"), ("outro", "Ending"),
+        ("marker", "Traveller"), ("markerSize", "Traveller Size"), ("markerColor", "Traveller Colour"), ("overland", "Never Show a Plane"),
+        ("lineColoring", "Line Colour"), ("lineColor", "Line Colour"), ("lineWidth", "Line Thickness"), ("lineOutline", "Line Outline"),
+        ("showAhead", "Show the Route Ahead"), ("flightArcs", "Flights in an Arc"), ("pins", "Points"), ("pinStyle", "Points"), ("pinColor", "Point Colour"),
+        ("pinsStay", "Stay After Passing"), ("pinDrop", "Drop into Place"), ("names", "Names"), ("namePlace", "Names"), ("nameDetail", "Below the Name"),
+        ("fillCountries", "Light Up Countries"), ("fillColor", "Country Colour"), ("countryCards", "Flag at Every Border"), ("showCountries", "Count Countries"),
+        ("showDay", "Count Days"), ("totals", "The Big Numbers"), ("openingTotals", "The Big Numbers"), ("showSummary", "The Big Numbers"), ("endTurn", "Turn the Earth at the End"),
+        ("font", "Font"), ("textLook", "Text Style"), ("showTitle", "Title"), ("showDistance", "Distance"), ("showDate", "Date"), ("showSpeed", "Speed on Screen"),
+        ("showElevation", "Elevation"), ("showProfile", "Elevation Profile"), ("showProgress", "Progress Bar"),
+    ]
 
     func apply(to s: inout VideoSettings) {
         let d = VideoSettings()

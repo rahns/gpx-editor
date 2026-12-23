@@ -10,6 +10,8 @@ final class Connection: ObservableObject {
 
     /// Mobile data, or someone's hotspot.
     @Published private(set) var isMetered = false
+    /// No connection at all.
+    @Published private(set) var isOffline = false
     @Published var wifiOnly = UserDefaults.standard.bool(forKey: Connection.key) {
         didSet {
             UserDefaults.standard.set(wifiOnly, forKey: Self.key)
@@ -34,13 +36,20 @@ final class Connection: ObservableObject {
         wasBlocked = wifiOnly
         monitor.pathUpdateHandler = { [weak self] path in
             let metered = path.isExpensive || path.usesInterfaceType(.cellular)
-            MainActor.assumeIsolated { self?.update(metered) }
+            let offline = path.status != .satisfied
+            MainActor.assumeIsolated { self?.update(metered, offline) }
         }
         monitor.start(queue: .main)
     }
 
-    private func update(_ metered: Bool) {
+    /// Nothing can be downloaded right now, for whatever reason.
+    var cannotLoad: Bool { isOffline || isBlocked }
+
+    private func update(_ metered: Bool, _ offline: Bool) {
         known = true
+        let back = isOffline && !offline
+        if offline != isOffline { isOffline = offline }
+        defer { if back { changed?() } }
         if metered != isMetered { isMetered = metered }
         check()
     }
@@ -51,10 +60,10 @@ final class Connection: ObservableObject {
         changed?()
     }
 
-    func startExport() {
+    /// `mobileData`: on a metered connection, someone was warned and agreed to use it.
+    func startExport(mobileData: Bool) {
         exporting = true
-        // Making a video on mobile data is only started after a warning.
-        agreed = isMetered
+        agreed = isMetered && mobileData
         check()
     }
 

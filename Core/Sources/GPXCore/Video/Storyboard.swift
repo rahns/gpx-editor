@@ -92,7 +92,8 @@ struct Storyboard: Sendable {
     /// The countries, and when in the video they're entered.
     private(set) var visits: [Entry] = []
 
-    init(_ route: Route, _ choices: RouteChoices, _ s: VideoSettings, _ journey: Journey = .none) {
+    /// `heights` are for a file without elevations: metres above sea level at `heightPlaces`.
+    init(_ route: Route, _ choices: RouteChoices, _ s: VideoSettings, _ journey: Journey = .none, heights: [Double]? = nil) {
         self.route = route
         settings = s
         models = route.legs.enumerated().map { i, leg in
@@ -152,7 +153,7 @@ struct Storyboard: Sendable {
             number += 1
             visits.append(Entry(visit: v, time: v.entered <= 0 ? max(0, intro - 0.2) : arrival(v.entered), number: number))
         }
-        makeProfile()
+        if let heights, !route.hasElevations { profile = Self.softened(heights, 1) } else { makeProfile() }
         makeCameras(intro, choices)
     }
 
@@ -455,9 +456,32 @@ struct Storyboard: Sendable {
         }
     }
 
+    private static let profilePoints = 160
+
+    /// Evenly spread along a route, as map points, for looking up how high the land is there.
+    static func heightPlaces(_ route: Route) -> [(Double, Double)] {
+        let p = route.points
+        var k = 1
+        return (0..<profilePoints).map { i in
+            let d = route.metres * Double(i) / Double(profilePoints - 1)
+            while k < p.count - 1, p[k].distance < d { k += 1 }
+            let span = p[k].distance - p[k - 1].distance, f = span > 0 ? clamp((d - p[k - 1].distance) / span, 0, 1) : 0
+            return (mix(p[k - 1].x, p[k].x, f), mix(p[k - 1].y, p[k].y, f))
+        }
+    }
+
+    /// The sharpest zoom at which these places need only a handful of height tiles.
+    static func heightTiles(_ places: [(Double, Double)]) -> (zoom: Int, tiles: Set<TileID>) {
+        for z in stride(from: 10, to: TerrainMap.minZoom, by: -1) {
+            let t = Set(places.map { TileID.containing($0.0, $0.1, z: z) })
+            if t.count <= 40 { return (z, t) }
+        }
+        return (TerrainMap.minZoom, Set(places.map { TileID.containing($0.0, $0.1, z: TerrainMap.minZoom) }))
+    }
+
     private mutating func makeProfile() {
         guard route.hasElevations else { return }
-        let n = 160
+        let n = Self.profilePoints
         let p = route.points
         var k = 1
         var raw: [Double] = []

@@ -24,18 +24,30 @@ final class SessionStore: @unchecked Sendable {
               failed: @escaping @Sendable (Error) -> Void) {
         let work: @Sendable () -> Void = { [self] in
             do {
-                var estimated: [[Int]] = []
-                // A list emptied by editing isn't there any more when the file is read again.
-                for (l, list) in document.lists.filter({ !$0.points.isEmpty }).enumerated() {
-                    for (i, p) in list.points.enumerated() where p.flags.contains(.timeEstimated) { estimated.append([l, i]) }
-                }
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 try Data(document.serialized()).write(to: file, options: .atomic)
-                let info = Info(fileName: name, hasUnexportedChanges: unexported, estimated: estimated)
+                let info = Info(fileName: name, hasUnexportedChanges: unexported, estimated: Self.estimated(document))
                 try JSONEncoder().encode(info).write(to: infoFile, options: .atomic)
             } catch { failed(error) }
         }
         if wait { queue.sync(execute: work) } else { queue.async(execute: work) }
+    }
+
+    /// Points with a worked-out time, as [list, index].
+    static func estimated(_ document: GPXDocument) -> [[Int]] {
+        var out: [[Int]] = []
+        // A list emptied by editing isn't there any more when the file is read again.
+        for (l, list) in document.lists.filter({ !$0.points.isEmpty }).enumerated() {
+            for (i, p) in list.points.enumerated() where p.flags.contains(.timeEstimated) { out.append([l, i]) }
+        }
+        return out
+    }
+
+    func clear() {
+        queue.async { [self] in
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: infoFile)
+        }
     }
 
     func load() -> (GPXEditor, Info)? {

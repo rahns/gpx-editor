@@ -11,10 +11,11 @@ enum VideoExporter {
     }
 
     enum Trouble: LocalizedError {
-        case writer(String?), noAccess
+        case writer(String?), noAccess, noMap
         var errorDescription: String? {
             switch self {
             case .writer(let why): "The video couldn't be written. \(why ?? "")"
+            case .noMap: "Much of this video's map isn't on this phone yet and couldn't be downloaded now. Try again with a connection the app may use."
             case .noAccess: "GPX to Reel isn't allowed to add to Photos. You can change that in Settings, or use Share instead."
             }
         }
@@ -69,7 +70,7 @@ enum VideoExporter {
         let fps = source.settings.fps, total = pieces.reduce(0) { $0 + frames($1, fps) }
         var urls: [URL] = []
         do {
-            try await loadMaps(source, studio, pieces, total, progress)
+            if source.settings.previewMap { try await loadSome(source, studio, pieces, total, progress) } else { try await loadMaps(source, studio, pieces, total, progress) }
             var before = 0
             for (i, piece) in pieces.enumerated() {
                 let title = pieces.count == 1 ? name : String(format: "%02d ", i + 1) + piece.title
@@ -103,6 +104,54 @@ enum VideoExporter {
             throw error
         }
         return urls
+    }
+
+    /// For a video with the map as the preview has it: fetches what's missing if that's possible, and otherwise makes do with
+    /// what's on the phone. Never waits for a connection.
+    private static func loadSome(_ source: FrameSource, _ studio: Studio, _ pieces: [Piece], _ total: Int, _ progress: @escaping @MainActor @Sendable (Progress) -> Void) async throws {
+        let fps = source.settings.fps, maker = source.maker, maps = studio.maps, before = MapCache.shared.added
+        func key(_ id: TileID) -> MapPictures.Key { .init(look: source.look, id: id) }
+        var done = 0, seen: Set<TileID> = [], shown: [TileID] = [], rough: [TileID] = []
+        for piece in pieces {
+            let count = frames(piece, fps)
+            for from in stride(from: 0, to: count, by: fps) {
+                try Task.checkCancellation()
+                let times = stride(from: from, to: min(from + fps, count), by: max(fps / 6, 1)).map { time($0, piece, maker, fps) }
+                await studio.lands.loadWhatThereIs(times.reduce(into: Set<TileID>()) { $0.formUnion(maker.landNeeded(at: $1)) })
+                for t in times { for id in maker.tilesNeeded(at: t) where seen.insert(id).inserted { shown.append(id) } }
+                done += min(fps, count - from)
+                // Looking through the video is quick; fetching is what takes the time.
+                await progress(Progress(step: 0.1 * Double(done) / Double(total)))
+            }
+        }
+        // As in the preview, a rough picture stands in for anything that comes up in between.
+        for id in shown {
+            let r = id.ancestor(max(id.z - 3, TilePicker.minZoom))
+            if seen.insert(r).inserted { rough.append(r) }
+        }
+        let missing = (rough + shown).map(key).filter { !maps.isStored($0) }
+        var got = 0, troubles = 0
+        while got < missing.count, troubles < 3, await !MainActor.run(body: { Connection.shared.cannotLoad }) {
+            try Task.checkCancellation()
+            if await MainActor.run(body: { BackgroundWork.shared.isAway }) {
+                try await comeBack("Part of the map still had to be loaded.", Progress(step: 0.1 + 0.9 * Double(got) / Double(missing.count), waits: true), progress)
+            }
+            let batch = Array(missing[got..<min(got + 40, missing.count)]), sofar = got
+            var last = -1
+            do {
+                try await maps.store(batch, patient: false) { left in
+                    guard left != last else { return }
+                    last = left
+                    let n = sofar + batch.count - left, loaded = MapCache.shared.added - before
+                    let each = Double(loaded + 10 * 400_000) / Double(n + 10)
+                    progress(Progress(step: 0.1 + 0.9 * Double(n) / Double(missing.count), loaded: loaded, expected: loaded + Int(each * Double(missing.count - n))))
+                }
+            } catch is MapPictures.Trouble { troubles += 1 }
+            got += batch.count
+        }
+        let bare = shown.filter { maps.nearest(key($0)) == nil }.count
+        if bare * 50 > shown.count { throw Trouble.noMap }
+        await progress(Progress(step: 1))
     }
 
     private static func loadMaps(_ source: FrameSource, _ studio: Studio, _ pieces: [Piece], _ total: Int, _ progress: @escaping @MainActor @Sendable (Progress) -> Void) async throws {
@@ -287,27 +336,39 @@ enum VideoExporter {
     private static func paint(_ i: Int, _ piece: Piece, _ source: FrameSource, _ studio: Studio, _ brush: Brush, _ canvas: Canvas,
                               _ step: @escaping @Sendable (Int, Bool) async -> Void) async throws {
         let s = source.settings, land = studio.lands.land, maps = studio.maps, maker = source.maker, look = source.look, buffer = canvas.buffer
-        let t = time(i, piece, maker, s.fps)
+        let t = time(i, piece, maker, s.fps), rough = s.previewMap
+        /// The pictures to draw these tiles with: their own or, with the preview's map, the nearest there is.
+        func pictures(_ ids: [TileID]) -> [MapPictures.Key] {
+            let own = ids.map { MapPictures.Key(look: look, id: $0) }
+            var seen: Set<MapPictures.Key> = []
+            return rough ? own.compactMap(maps.nearest).filter { seen.insert($0).inserted } : own
+        }
         // Get ready what's coming, so there's little waiting when it's needed. Not more than fits, or it pushes out what's in use.
         if i % (s.fps / 2) == 0 {
             let ahead = [0.3, 0.6, 1.0, 1.5].map { t + $0 }.filter { $0 < piece.to }
             var seen: Set<TileID> = []
-            let wishes = ahead.flatMap { maker.tilesNeeded(at: $0) }.filter { seen.insert($0).inserted }.prefix(40).map { MapPictures.Key(look: look, id: $0) }
+            let wishes = pictures(Array(ahead.flatMap { maker.tilesNeeded(at: $0) }.filter { seen.insert($0).inserted }.prefix(40)))
             let hills = ahead.reduce(into: Set<TileID>()) { $0.formUnion(maker.landNeeded(at: $1)) }
             await MainActor.run { maps.wish(for: BackgroundWork.shared.isAway ? [] : wishes) }
-            Task { try? await studio.lands.load(hills) }
+            Task { await studio.lands.loadWhatThereIs(hills) }
         }
-        try await hills(maker.landNeeded(at: t), studio) { await step(i, $0) }
-        let scene = maker.scene(at: t), keys = scene.tiles.map { MapPictures.Key(look: look, id: $0.pick.id) }, needed = Set(keys).count
+        if rough { await studio.lands.loadWhatThereIs(maker.landNeeded(at: t)) } else { try await hills(maker.landNeeded(at: t), studio) { await step(i, $0) } }
+        let scene = maker.scene(at: t), tiles = scene.tiles.map(\.pick.id)
 
-        var refused = 0
+        var refused = 0, lost = 0
         while true {
             try Task.checkCancellation()
             // The graphics chip while the app is on the screen, the processor when it isn't.
             let (away, mayWork) = await MainActor.run { (BackgroundWork.shared.isAway, BackgroundWork.shared.mayWork) }
             if !away, refused < 2 {
                 brush.soft = nil
-                try await maps.load(keys)
+                let keys = pictures(tiles), needed = Set(keys).count
+                do { try await maps.load(keys, patient: !rough) } catch let error as MapPictures.Trouble {
+                    // A picture that was there turned out to be damaged: the next best one, then.
+                    lost += 1
+                    guard rough, lost < 4 else { throw error }
+                    continue
+                }
                 // All in hand before drawing: they're let go of the moment the app is left.
                 let ready = Dictionary(keys.compactMap { k in maps.picture(k).map { (k.id, $0) } }) { a, _ in a }
                 guard ready.count == needed else { continue }
@@ -315,6 +376,7 @@ enum VideoExporter {
                 refused += 1
             } else if mayWork {
                 var ready: [TileID: PictureData] = [:], whole = true
+                let keys = tiles.map { MapPictures.Key(look: look, id: $0) }
                 for key in keys where ready[key.id] == nil {
                     var id = key.id, found = maps.plainPicture(key)
                     while found == nil, id.z > TilePicker.minZoom {
@@ -323,7 +385,7 @@ enum VideoExporter {
                     }
                     if let found { ready[id] = found } else { whole = false }
                 }
-                if whole {
+                if whole || rough {
                     let painter = brush.soft ?? SoftRenderer(width: Int(maker.width), height: Int(maker.height))
                     brush.soft = painter
                     try autoreleasepool { try FrameRenderer.draw(scene, with: painter, land: land, font: s.font, sticker: source.sticker?.picture, into: buffer) { ready[$0] } }

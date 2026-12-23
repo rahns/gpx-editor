@@ -1,7 +1,7 @@
 {
   "name": "GPXEditor",
   "bundle_id": "com.rahns.gpxeditor",
-  "version": "0.3.6",
+  "version": "0.4.0",
   "min_ios": "18.0",
   "commands": ["sh foundry/assets.sh", "sh foundry/widgets.sh"],
   "sources": ["App/**/*.swift", "Shared/**/*.swift", "Core/Sources/**/*.swift"],
@@ -15,7 +15,8 @@
     "build/assets/AppIcon60x60@3x.png:AppIcon60x60@3x.png",
     "App/Resources/borders.bin:borders.bin",
     "App/Resources/countries.bin:countries.bin",
-    "App/Resources/places.tsv:places.tsv"
+    "App/Resources/places.tsv:places.tsv",
+    "App/Resources/names.tsv:names.tsv"
   ],
   "info": {
     "CFBundleDisplayName": "GPX to Reel",
@@ -32,6 +33,20 @@
         "CFBundleTypeRole": "Editor",
         "LSHandlerRank": "Alternate",
         "LSItemContentTypes": ["com.topografix.gpx"]
+      },
+      {
+        "CFBundleTypeName": "GPX to Reel Project",
+        "CFBundleTypeRole": "Editor",
+        "LSHandlerRank": "Owner",
+        "LSItemContentTypes": ["com.rahns.gpxeditor.project"]
+      }
+    ],
+    "UTExportedTypeDeclarations": [
+      {
+        "UTTypeIdentifier": "com.rahns.gpxeditor.project",
+        "UTTypeDescription": "GPX to Reel Project",
+        "UTTypeConformsTo": ["public.data", "public.content"],
+        "UTTypeTagSpecification": { "public.filename-extension": ["gpxreel"] }
       }
     ],
     "UTImportedTypeDeclarations": [

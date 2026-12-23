@@ -53,7 +53,7 @@ extension Mesh {
 /// Someone made of smooth shapes. Hands and feet are put where they should be; knees and elbows follow.
 /// About one unit tall at scale 1.
 struct Person {
-    enum Head { case hair, headband, cap, backwardsCap, helmet, skiHelmet }
+    enum Head { case hair, headband, cap, sunHat, backwardsCap, helmet, skiHelmet }
 
     struct Foot {
         /// The ankle.
@@ -182,6 +182,11 @@ struct Person {
             hairCap(-0.012)
             dome(accent, 1.03, 0.014)
             m.with(.move(0, 0.078, 0.018) * .turnX(-0.10)) { (m: inout Mesh) in m.pillow(.zero, V3(0.044, 0.044, 0.005), accent * 0.92, soft: 0.8) }
+        case .sunHat:
+            hairCap(-0.012)
+            dome(accent, 1.05, 0.016)
+            m.body([(0.016, -0.003, 0.05, 0.05), (0.013, -0.003, 0.112, 0.118), (0.021, -0.003, 0.113, 0.119), (0.026, -0.003, 0.068, 0.075)], accent, sides: 28)
+            m.body([(0.024, -0.003, 0.05, 0.05), (0.024, -0.003, 0.0705, 0.0775), (0.038, -0.003, 0.0705, 0.0775), (0.038, -0.003, 0.05, 0.05)], accent * 0.55, sides: 28)
         case .backwardsCap:
             hairCap(-0.010)
             // A bit of fringe under the edge.
@@ -251,20 +256,77 @@ extension ModelKind {
             p.soles = color
             // One hand hooked under the shoulder strap.
             p.hands.left = p.frame.point(V3(-0.070, 0.112, 0.190))
+        case .trekker:
+            p.head = .sunHat
+            p.accent = V3(0.78, 0.70, 0.54)
+            p.lean = 0.14
+            p.bottoms = V3(0.36, 0.33, 0.27)
+            p.shoes = V3(0.42, 0.27, 0.17)
+            p.soles = V3(0.16, 0.15, 0.15)
+            // The hands swing with the poles.
+            for side in [-1.0, 1.0] {
+                let s = sin(phase + (side < 0 ? .pi : 0)), hand = p.shoulder(side) + V3(0.050 * side, 0.150 + 0.060 * s, -0.150 + 0.018 * s)
+                if side < 0 { p.hands.left = hand } else { p.hands.right = hand }
+            }
+        case .hitchhiker:
+            p.head = .hair
+            p.lean = 0.02
+            p.bottoms = V3(0.22, 0.32, 0.47)
+            p.soles = V3(0.94, 0.94, 0.95)
+            p.shoes = V3(0.75, 0.22, 0.18)
+            // One arm out over the road, the other holding a sign to the chest.
+            p.hands = (p.frame.point(V3(-0.085, 0.150, 0.085)), p.shoulder(1) + V3(0.262, 0.045, 0.030 + 0.012 * sin(phase * 0.5)))
         default:
             p.head = .cap
             p.accent = V3(0.96, 0.96, 0.95)
         }
         p.build(&m)
+        if self == .trekker {
+            for (side, hand) in [(-1.0, p.hands.left), (1.0, p.hands.right)] {
+                // Planted while the hand moves back, lifted on the way forward.
+                let c = cos(phase + (side < 0 ? .pi : 0)), tip = V3(hand.x + 0.015 * side, hand.y - 0.10, 0.012 + 0.05 * max(0, c))
+                let d = unit(tip - hand)
+                m.tube([hand - d * 0.045, hand + d * 0.030], [0.012, 0.011], V3(0.20, 0.18, 0.17), sides: 10, steps: 2)
+                m.tube([hand + d * 0.02, tip], [0.0070, 0.0055], V3(0.72, 0.74, 0.79), sides: 8, steps: 1)
+                m.tube([tip - d * 0.050, tip - d * 0.046], [0.020, 0.020], color, sides: 12, steps: 1)
+            }
+            m.with(p.frame * .turnX(-0.04)) { m in
+                // Taller than a backpacker's, with a sleeping mat rolled up underneath.
+                m.pillow(V3(0, -0.118, 0.190), V3(0.092, 0.062, 0.180), color * 0.80, soft: 0.5, rings: 18, sides: 30)
+                m.pillow(V3(0, -0.108, 0.375), V3(0.078, 0.054, 0.034), color * 0.62, soft: 0.6)
+                m.tube([V3(-0.115, -0.135, 0.002), V3(0.115, -0.135, 0.002)], [0.038, 0.038], V3(0.30, 0.52, 0.62), sides: 16, steps: 1)
+                straps(&m, color * 0.45)
+            }
+        }
+        if self == .hitchhiker {
+            // The thumb.
+            let hand = p.hands.right, palm = Person.skin
+            m.tube([hand + V3(-0.004, 0.008, 0.012), hand + V3(-0.002, 0.012, 0.058)], [0.0105, 0.0090], palm, sides: 10, steps: 2)
+            // Cardboard, with a line of big letters nobody can read from up here.
+            m.with(p.frame * .move(-0.015, 0.158, 0.150) * .turnX(-0.12)) { m in
+                m.box(.zero, V3(0.215, 0.010, 0.135), V3(0.80, 0.62, 0.40))
+                for (x, w) in [(0.066, 0.030), (0.022, 0.034), (-0.022, 0.026), (-0.064, 0.034)] {
+                    m.box(V3(x, 0.006, 0.0), V3(w, 0.004, 0.066), V3(0.16, 0.13, 0.12))
+                }
+            }
+            m.with(p.frame * .turnX(-0.04)) { m in
+                m.pillow(V3(0, -0.105, 0.165), V3(0.080, 0.050, 0.130), V3(0.22, 0.24, 0.29), soft: 0.6, rings: 16, sides: 26)
+                straps(&m, V3(0.15, 0.16, 0.20))
+            }
+        }
         guard self == .backpacker else { return }
         m.with(p.frame * .turnX(-0.04)) { m in
             // One clean, rounded pack with a pocket and two straps.
             m.pillow(V3(0, -0.118, 0.165), V3(0.094, 0.064, 0.165), color, soft: 0.55, rings: 18, sides: 30)
             m.pillow(V3(0, -0.170, 0.110), V3(0.062, 0.024, 0.070), color * 0.82, soft: 0.6)
-            for x in [-1.0, 1.0] {
-                m.tube([V3(0.050 * x, -0.070, 0.275), V3(0.057 * x, -0.030, 0.305), V3(0.064 * x, 0.030, 0.290), V3(0.071 * x, 0.070, 0.225), V3(0.082 * x, 0.064, 0.145), V3(0.096 * x, 0.005, 0.085), V3(0.078 * x, -0.065, 0.065)],
-                       [0.014, 0.015, 0.015, 0.014, 0.012, 0.010, 0.010], color * 0.62, sides: 12)
-            }
+            straps(&m, color * 0.62)
+        }
+    }
+
+    private func straps(_ m: inout Mesh, _ color: V3) {
+        for x in [-1.0, 1.0] {
+            m.tube([V3(0.050 * x, -0.070, 0.275), V3(0.057 * x, -0.030, 0.305), V3(0.064 * x, 0.030, 0.290), V3(0.071 * x, 0.070, 0.225), V3(0.082 * x, 0.064, 0.145), V3(0.096 * x, 0.005, 0.085), V3(0.078 * x, -0.065, 0.065)],
+                   [0.014, 0.015, 0.015, 0.014, 0.012, 0.010, 0.010], color, sides: 12)
         }
     }
 

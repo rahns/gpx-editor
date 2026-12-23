@@ -85,8 +85,23 @@ enum OverlayPainter {
                 context.drawLinearGradient(gradient, start: CGPoint(x: 0, y: from), end: CGPoint(x: 0, y: to), options: [.drawsAfterEndLocation])
             case .text(let t):
                 text(t, style, context)
+            case .logo(let x, let y, let height, let ink, let shadow):
+                logo(x, y, height, ink, shadow, context)
             }
         }
+    }
+
+    private static func logo(_ x: Double, _ y: Double, _ height: Double, _ ink: OverlayItem.Ink, _ shadow: Bool, _ context: CGContext) {
+        guard let image = MapsLogo.image else {
+            // Until there's been a map to take it from: the same thing in Apple's own typeface, which has the apple.
+            text(.init(string: "\u{F8FF} Maps", x: x, y: y, size: height * 0.86, weight: .semibold, ink: ink, align: .left, shadow: shadow), .modern, context)
+            return
+        }
+        context.saveGState()
+        defer { context.restoreGState() }
+        if shadow { context.setShadow(offset: CGSize(width: 0, height: -height * 0.03), blur: CGFloat(height * 0.16), color: UIColor.black.withAlphaComponent(0.5).cgColor) }
+        let size = CGSize(width: height * Double(image.size.width / image.size.height), height: height)
+        image.withTintColor(color(ink)).draw(in: CGRect(origin: CGPoint(x: x, y: y - height / 2), size: size))
     }
 
     private static func shape(_ path: CGPath, _ fill: OverlayItem.Ink?, _ stroke: OverlayItem.Ink?, _ line: Double, _ context: CGContext) {

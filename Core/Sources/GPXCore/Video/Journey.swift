@@ -100,6 +100,8 @@ struct Journey: Sendable {
         let country: Int
         let name: String
         let flag: String
+        /// Two letters, or empty.
+        let code: String
         let continent: String
         /// Metres from the start at the first border crossing.
         let entered: Double
@@ -170,11 +172,11 @@ struct Journey: Sendable {
                     return country.contains(SIMD2(Self.wrapped(a.x + (b.x - a.x) * u), a.y + (b.y - a.y) * u))
                 }) { entered = a.distance + (b.distance - a.distance) * Double(f) / 24 }
             }
-            visits.append(Visit(country: c, name: country.name, flag: country.flag, continent: country.continent, entered: entered, isAdded: false))
+            visits.append(Visit(country: c, name: country.name, flag: country.flag, code: country.code, continent: country.continent, entered: entered, isAdded: false))
         }
         for c in map.countries.indices where rules.added.contains(map.countries[c].name) && !seen.contains(c) {
             let country = map.countries[c]
-            visits.append(Visit(country: c, name: country.name, flag: country.flag, continent: country.continent,
+            visits.append(Visit(country: c, name: country.name, flag: country.flag, code: country.code, continent: country.continent,
                                 entered: Self.passing(country, p, samples), isAdded: true))
         }
         visits.sort { $0.entered < $1.entered }

@@ -54,10 +54,12 @@ struct FrameMaker: Sendable {
     let borders: BorderLines
     let places: PlaceNames
     let countries: CountryMap
+    /// Names in the phone's language, if they're wanted and it isn't English.
+    let local: LocalNames?
 
     private var s: VideoSettings { board.settings }
 
-    init(_ board: Storyboard, land: TerrainMap, borders: BorderLines = .none, places: PlaceNames = .none, countries: CountryMap = .none, width: Int, height: Int,
+    init(_ board: Storyboard, land: TerrainMap, borders: BorderLines = .none, places: PlaceNames = .none, countries: CountryMap = .none, local: LocalNames? = nil, width: Int, height: Int,
          measure: @escaping @Sendable (String, Double, OverlayItem.Weight) -> Double) {
         self.board = board
         self.land = land
@@ -67,13 +69,14 @@ struct FrameMaker: Sendable {
         self.borders = borders
         self.places = places
         self.countries = countries
+        self.local = local
     }
 
     /// Always as for a 1080 video, so labels on the map come out the same in the preview. Plain pictures from above
-    /// have no labels, and get sharper with the resolution.
+    /// have no labels, and get sharper with the resolution when a full-quality map is asked for.
     private var detail: Double {
         let short = min(width, height)
-        let reference = s.mapStyle == .satellite ? max(1080, Double(s.resolution)) : 1080
+        let reference = s.mapStyle == .satellite && !s.previewMap ? max(1080, Double(s.resolution)) : 1080
         return 1024 * 1.2 * short / reference
     }
 
@@ -186,7 +189,7 @@ struct FrameMaker: Sendable {
             let p = v.local(x, y, metres: ground(x, y) + lift)
             if hills, self.hidden(p, v, z, rise) { return nil }
             return v.screen(p)
-        }, traveller: mark, direction: direction)
+        }, traveller: mark, direction: direction, local: local)
         f.overlay = places.items(s, v, over: f.overlay, traveller: mark, ground: ground, measure: measure) + f.overlay
         return f
     }
@@ -255,14 +258,17 @@ struct FrameMaker: Sendable {
 
     private func borderLines(_ v: CameraView, _ relief: Relief, _ out: inout [ColorVertex]) {
         guard s.borders != .none else { return }
-        let u = min(width, height) / 1080
+        // Seen from space they'd be a thick scribble over the ball, so they come in as the camera comes down.
+        let near = 1 - v.globe * smooth((v.state.width / v.radius - 0.55) / 0.75)
+        guard near > 0.02 else { return }
+        let u = min(width, height) / 1080 * mix(0.62, 1, near)
         // As far as the haze lets one see, or half the ball.
-        let reach = v.globe > 0.99 ? Geo.world / 3 : min(v.distance * 9, Geo.world * 0.6)
+        let reach = v.globe > 0.99 ? Geo.world / 2 : min(v.distance * 9, Geo.world * 0.6)
         let color = SIMD3<Float>(s.borderColor.vector)
         func draw(_ lines: [BorderLines.Line], _ wide: Double, _ alpha: Double) {
             guard alpha > 0.02 else { return }
             var beads: [Bead] = []
-            let step = 3.2 / v.pixels(at: .zero)
+            let step = mix(3.2, 1.6, v.globe) / v.pixels(at: .zero)
             // Fine lines far off would only blur together.
             let reach = wide < 3 && v.globe < 0.99 ? min(reach, v.distance * 3.5) : reach
             for l in lines {
@@ -283,8 +289,8 @@ struct FrameMaker: Sendable {
             }
             stroke(place(beads, v, 0, relief), v, wide * u, { $0 }, Float(alpha), &out)
         }
-        if s.borders == .states { draw(borders.states, 2.4, 0.60 * smooth(log2(Geo.world / 12 / v.state.width) + 0.7)) }
-        draw(borders.countries, 3.6, 0.88)
+        if s.borders == .states { draw(borders.states, 2.4, 0.60 * smooth(log2(Geo.world / 12 / v.state.width) + 0.7) * near) }
+        draw(borders.countries, 3.6, 0.88 * near)
     }
 
     // MARK: The line
@@ -484,7 +490,7 @@ struct FrameMaker: Sendable {
             pitch = clamp(atan2(ground(foot + ahead * size * 0.45) - ground(foot - ahead * size * 0.45), size * 0.9), -0.7, 0.7)
         }
         if kind == .balloon { pitch = 0 }
-        let bob = kind.flies ? sin(t * 2.2) * 0.015 : kind == .sailboat || kind == .kayak || kind == .ship ? sin(t * 1.9) * 0.012 : 0
+        let bob = kind.flies ? sin(t * 2.2) * 0.015 : kind.floats ? sin(t * 1.9) * 0.012 : 0
         let base = foot + up * ((kind.hover + bob) * size)
         let axes = M4(a: V4(stand.side, 0), b: V4(ahead, 0), c: V4(up, 0), d: V4(base, 1))
         let place = axes * .turnX(pitch) * .turnY(board.lean(at: t) * kind.leans) * .scale(size)
@@ -542,10 +548,11 @@ extension ModelKind {
     var footprint: (Double, Double) {
         switch self {
         case .plane: (0.28, 0.42)
-        case .walker, .backpacker, .runner: (0.13, 0.15)
+        case .walker, .backpacker, .trekker, .hitchhiker, .runner: (0.13, 0.15)
         case .balloon: (0.2, 0.2)
-        case .bike, .motorbike: (0.09, 0.46)
-        case .bus, .train, .ship, .kayak: (0.17, 0.5)
+        case .bike, .mountainBike, .motorbike: (0.09, 0.46)
+        case .bus, .train, .ship, .kayak, .lorry, .cargoShip: (0.17, 0.5)
+        case .cargoTrain: (0.13, 0.5)
         case .rocket: (0.12, 0.45)
         case .arrow: (0.3, 0.4)
         default: (0.24, 0.5)

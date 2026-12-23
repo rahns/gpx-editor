@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct DocumentPicker: UIViewControllerRepresentable {
     // `.item` as well: GPX has no system type, and some apps save it as plain data.
     var types = [UTType(filenameExtension: "gpx") ?? .xml, .xml, .item]
+    static let projects = [UTType(filenameExtension: Project.fileExtension) ?? .item, .item]
     /// Called with the copy, or nil if cancelled.
     let finished: (URL?) -> Void
 
@@ -27,4 +28,22 @@ struct DocumentPicker: UIViewControllerRepresentable {
         func documentPicker(_ picker: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { finished(urls.first) }
         func documentPickerWasCancelled(_ picker: UIDocumentPickerViewController) { finished(nil) }
     }
+}
+
+/// Asks where to put a copy of a file, and under which name.
+struct DocumentSaver: UIViewControllerRepresentable {
+    let file: URL
+    /// Called with where it went, or nil if cancelled.
+    let finished: (URL?) -> Void
+
+    func makeCoordinator() -> DocumentPicker.Coordinator { DocumentPicker.Coordinator(finished) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
+        picker.shouldShowFileExtensions = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ picker: UIDocumentPickerViewController, context: Context) {}
 }

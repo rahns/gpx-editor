@@ -37,32 +37,23 @@ final class EditorModel: ObservableObject {
     @Published var mode = Mode.browse
     @Published private(set) var camera = Camera.everything
     @Published private(set) var cameraRequest = 0
-    @Published private(set) var busy = false
+    @Published var busy = false
     @Published var message: String?
-    @Published var fileWaiting: URL?
     @Published var export: Export?
     @AppStorage("satellite") var satellite = false
 
     private let store = SessionStore()
     private var saveTask: Task<Void, Never>?
-    private var started = false
-    /// False until the last session is back; a file opened before that waits in `early`.
-    private var ready = false
-    private var early: URL?
 
     var document: GPXDocument? { editor?.document }
 
+    /// Called when someone changes a point.
+    var edited: (() -> Void)?
+
     // MARK: Opening
 
-    func start() async {
-        guard !started else { return }
-        started = true
-        await restore()
-        ready = true
-        if let url = early { early = nil; requestOpen(url) }
-    }
-
-    private func restore() async {
+    /// Brings back what was open when the app was last closed.
+    func restore() async {
         busy = true
         let store = store
         let found = await Task.detached { store.load().map { ($0.0, $0.1, $0.0.document.lists.map(ListGeometry.init)) } }.value
@@ -71,43 +62,24 @@ final class EditorModel: ObservableObject {
         show(editor, geometry, name: info.fileName, unexported: info.hasUnexportedChanges)
     }
 
-    /// Asks first if it would replace edits that were never exported.
-    func requestOpen(_ url: URL) {
-        guard ready else { early = url; return }
-        if hasUnexportedChanges { fileWaiting = url } else { open(url) }
+    func open(_ editor: GPXEditor, _ geometry: [ListGeometry], name: String) {
+        show(editor, geometry, name: name, unexported: false)
+        save()
     }
 
-    func open(_ url: URL) {
-        fileWaiting = nil
-        Task {
-            await load(name: url.lastPathComponent) {
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                var failure: NSError?
-                var result: Result<Data, Error> = .failure(GPXError.empty)
-                // Coordinated, so a file still in iCloud is downloaded first.
-                NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &failure) { u in
-                    result = Result { try Data(contentsOf: u) }
-                }
-                if let failure { throw failure }
-                return try result.get()
-            }
-        }
-    }
-
-    private func load(name: String, _ read: @escaping @Sendable () throws -> Data) async {
-        busy = true
-        defer { busy = false }
-        do {
-            let (editor, geometry) = try await Task.detached {
-                let document = try GPXDocument(data: read())
-                return (GPXEditor(document), document.lists.map(ListGeometry.init))
-            }.value
-            show(editor, geometry, name: name, unexported: false)
-            save()
-        } catch {
-            message = "Couldn't open \(name). \(error.localizedDescription)"
-        }
+    /// Nothing open any more.
+    func clear() {
+        saveTask?.cancel()
+        saveTask = nil
+        editor = nil
+        geometry = []
+        fileName = ""
+        hasUnexportedChanges = false
+        drawing += 1
+        selection = .none
+        mode = .browse
+        store.clear()
+        objectWillChange.send()
     }
 
     private func show(_ editor: GPXEditor, _ geometry: [ListGeometry], name: String, unexported: Bool) {
@@ -253,6 +225,7 @@ final class EditorModel: ObservableObject {
         geometry = e.document.lists.map(ListGeometry.init)
         drawing += 1
         hasUnexportedChanges = true
+        edited?()
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(0.8))
@@ -286,30 +259,37 @@ final class EditorModel: ObservableObject {
         return (base.hasSuffix("-edited") ? base : base + "-edited") + ".gpx"
     }
 
-    func prepareExport() {
-        guard let document, !busy else { return }
-        busy = true
-        let name = exportName
-        Task {
-            defer { busy = false }
-            do {
-                let url = try await Task.detached {
-                    let bytes = try document.serialized()
-                    // Read it back before handing it over: a file that lost points must never leave the app.
-                    if document.pointCount > 0 {
-                        let check = try GPXDocument(bytes: bytes)
-                        let count = { (d: GPXDocument) in d.lists.reduce(0) { $0 + $1.points.count } }
-                        guard count(check) == count(document) else { throw GPXError.truncated }
-                    }
-                    let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
-                    try Data(bytes).write(to: url, options: .atomic)
-                    return url
-                }.value
-                export = Export(url: url)
-            } catch {
-                message = "Couldn't export. \(error.localizedDescription)"
-            }
+    /// The file as it is now, read back to be sure: one that lost points must never leave the app.
+    nonisolated static func bytes(of document: GPXDocument) throws -> [UInt8] {
+        let bytes = try document.serialized()
+        if document.pointCount > 0 {
+            let check = try GPXDocument(bytes: bytes)
+            let count = { (d: GPXDocument) in d.lists.reduce(0) { $0 + $1.points.count } }
+            guard count(check) == count(document) else { throw GPXError.truncated }
         }
+        return bytes
+    }
+
+    /// Writes the file somewhere it can be shared or saved from. Nil if that failed, after saying so.
+    func makeFile() async -> URL? {
+        guard let document, !busy else { return nil }
+        busy = true
+        defer { busy = false }
+        let name = exportName
+        do {
+            return try await Task.detached {
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+                try Data(Self.bytes(of: document)).write(to: url, options: .atomic)
+                return url
+            }.value
+        } catch {
+            message = "Couldn't save the GPX file. \(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    func prepareExport() {
+        Task { if let url = await makeFile() { export = Export(url: url) } }
     }
 
     func exported() {

@@ -1,0 +1,177 @@
+import XCTest
+@testable import GPXCore
+
+final class ProjectTests: XCTestCase {
+    private func open(_ s: String) throws -> GPXDocument { try GPXDocument(data: Data(s.utf8)) }
+
+    func testProjectComesBackWhole() throws {
+        let d = try open(polarsteps), stop = d.lists[1].points[1].id
+        var s = VideoSettings(), c = RouteChoices()
+        VideoPreset.overland.apply(to: &s)
+        let look = s
+        s.title = "Überland"
+        s.zoom = 2
+        c.names[stop] = "Bruxelles"
+        c.marks[stop] = .dot
+        c.legs[stop] = .init(model: .lorry, seconds: 3, zoom: 2)
+        c.addedCountries = ["Luxembourg"]
+        let p = Project(file: "Trip.gpx", gpx: Data(polarsteps.utf8), estimated: [[1, 0]], settings: s, look: look, choices: c.saved(d, file: "Trip.gpx"), image: Data([1, 2, 3]))
+        let data = try p.data()
+        XCTAssertTrue(Project.isProject(data))
+        XCTAssertFalse(Project.isProject(Data(polarsteps.utf8)))
+        let q = try Project(data)
+        XCTAssertEqual(q.gpx, Data(polarsteps.utf8))
+        XCTAssertEqual(q.settings, s)
+        XCTAssertEqual(q.look, look)
+        XCTAssertEqual(q.estimated, [[1, 0]])
+        XCTAssertEqual(q.image, Data([1, 2, 3]))
+        XCTAssertEqual(RouteChoices(q.choices, try GPXDocument(data: q.gpx)), c)
+        XCTAssertThrowsError(try Project(Data("{\"a\":1}".utf8)))
+        XCTAssertThrowsError(try Project(Data(polarsteps.utf8)))
+    }
+
+    /// Choices kept by an earlier version know nothing of names.
+    func testOldChoicesStillOpen() throws {
+        let old = #"{"file":"a.gpx","hidden":[],"legs":[],"marks":{},"from":0,"to":1}"#
+        XCTAssertNoThrow(try JSONDecoder().decode(RouteChoices.Saved.self, from: Data(old.utf8)))
+    }
+
+    func testNamesComeFromWaypoints() throws {
+        // The second place is there twice, a little off and with names of its own; the waypoints know better.
+        let d = try open("""
+        <gpx><wpt lat="1.00001" lon="1"><time>2025-01-01T08:00:00Z</time><name>First night</name></wpt>\
+        <wpt lat="2" lon="2.00001"><time>2025-01-03T08:00:00Z</time><name>Going</name></wpt>\
+        <wpt lat="2" lon="2.00001"><time>2025-01-09T08:00:00Z</time><name>Coming back</name></wpt>\
+        <trk><trkseg><trkpt lat="1" lon="1"><time>2025-01-01T08:00:00Z</time><name>Point 1</name></trkpt>\
+        <trkpt lat="2" lon="2"><time>2025-01-03T08:00:00Z</time></trkpt><trkpt lat="3" lon="3"><time>2025-01-05T08:00:00Z</time></trkpt>\
+        <trkpt lat="2" lon="2"><time>2025-01-09T08:00:00Z</time></trkpt></trkseg></trk></gpx>
+        """)
+        XCTAssertEqual(Route(d)?.points.map(\.name), ["First night", "Going", nil, "Coming back"])
+        var c = RouteChoices()
+        c.names[d.lists[1].points[2].id] = "By hand"
+        c.names[d.lists[1].points[0].id] = "Start"
+        XCTAssertEqual(Route(d, c)?.points.map(\.name), ["Start", "Going", "By hand", "Coming back"])
+        // Without times, both visits still get a name.
+        let plain = try open("""
+        <gpx><wpt lat="2" lon="2"><name>Going</name></wpt><wpt lat="2" lon="2.00001"><name>Coming back</name></wpt>\
+        <trk><trkseg><trkpt lat="2" lon="2"><time>2025-01-03T08:00:00Z</time></trkpt><trkpt lat="3" lon="3"/><trkpt lat="2" lon="2"/></trkseg></trk></gpx>
+        """)
+        XCTAssertEqual(Set(Route(plain)!.points.compactMap(\.name)), ["Going", "Coming back"])
+    }
+
+    func testLinkedWaypointNameWins() throws {
+        let d = try open("""
+        <gpx><wpt lat="1" lon="1"><name>My step</name></wpt><trk><trkseg><trkpt lat="1" lon="1"><name>Point 1</name></trkpt><trkpt lat="2" lon="2"/></trkseg></trk></gpx>
+        """)
+        XCTAssertEqual(d.name(of: d.lists[1].points[0]), "My step")
+        var e = GPXEditor(d)
+        e.update(PointRef(list: 1, index: 0), PointValues(lat: 1, lon: 1, elevation: .nan, time: .nan, name: "New"))
+        XCTAssertEqual(e.document.name(of: e.document.lists[1].points[0]), "New")
+        let again = try GPXDocument(bytes: e.document.serialized())
+        XCTAssertEqual(again.name(of: again.lists[1].points[0]), "New")
+    }
+
+    func testLooksOnlyWarnAboutChangesMadeByHand() {
+        var s = VideoSettings()
+        VideoPreset.trip.apply(to: &s)
+        let look = s
+        XCTAssertEqual(VideoPreset.night.replaces(s, since: look), [])
+        // The title, the format and the units aren't part of a look.
+        s.title = "A"; s.aspect = .square; s.miles = true
+        XCTAssertEqual(VideoPreset.night.replaces(s, since: look), [])
+        s.lineWidth = 2; s.zoom = 3
+        XCTAssertEqual(VideoPreset.night.replaces(s, since: look), ["Zoom", "Line Thickness"])
+        // Changed by hand to just what the look sets.
+        s = look
+        s.sky = .night
+        XCTAssertEqual(VideoPreset.night.replaces(s, since: look), [])
+        XCTAssertEqual(VideoPreset.atlas.replaces(s, since: look), ["Sky"])
+        // Without a record, an untouched look is recognised.
+        XCTAssertEqual(VideoPreset.night.replaces(look, since: nil), [])
+    }
+
+    /// Every field a look changes has a name for the warning.
+    func testEveryFieldOfALookHasAName() throws {
+        func fields(_ s: VideoSettings) throws -> [String: NSObject] {
+            (try JSONSerialization.jsonObject(with: JSONEncoder().encode(s)) as! [String: Any]).mapValues { $0 as! NSObject }
+        }
+        let known = Set(VideoPreset.names.map(\.key)), all = try fields(VideoSettings())
+        XCTAssertEqual(known.subtracting(all.keys), [])
+        for a in VideoPreset.allCases { for b in VideoPreset.allCases {
+            var s = VideoSettings()
+            a.apply(to: &s)
+            let before = try fields(s)
+            b.apply(to: &s)
+            for (key, value) in try fields(s) where before[key] != value { XCTAssertTrue(known.contains(key), key) }
+        } }
+    }
+
+    func testHistoryJoinsQuickChanges() {
+        var h = History<Int>(), v = 0
+        func set(_ new: Int, _ t: Double) { h.changed(from: v, at: t); v = new }
+        set(1, 0); set(2, 0.1); set(3, 0.2)
+        set(4, 5)
+        v = h.undo(v)!
+        XCTAssertEqual(v, 3)
+        v = h.undo(v)!
+        XCTAssertEqual(v, 0)
+        XCTAssertNil(h.undo(v))
+        v = h.redo(v)!
+        XCTAssertEqual(v, 3)
+        set(9, 5.1)
+        XCTAssertFalse(h.canRedo)
+        XCTAssertEqual(h.undo(v), 3)
+    }
+
+    private func resource(_ name: String) throws -> Data {
+        try Data(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../App/Resources/" + name))
+    }
+
+    func testLocalNames() throws {
+        let table = try resource("names.tsv"), map = try XCTUnwrap(CountryMap(resource("countries.bin"))), places = PlaceNames(try resource("places.tsv"))
+        XCTAssertNil(LocalNames(table, preferred: "en-AU"))
+        let es = try XCTUnwrap(LocalNames(table, preferred: "es-MX"))
+        XCTAssertEqual(es.country("Germany", code: "DE"), "Alemania")
+        XCTAssertEqual(es.city("London"), "Londres")
+        XCTAssertEqual(es.city("Nowhere"), "Nowhere")
+        XCTAssertEqual(LocalNames(table, preferred: "zh-Hant-TW")?.language, "zht")
+        XCTAssertEqual(LocalNames(table, preferred: "zh-Hans-CN")?.language, "zh")
+        let there = es.places(places, map)
+        XCTAssertEqual(there.places.count, places.places.count)
+        XCTAssertTrue(there.places.contains { $0.isCountry && $0.name == "Francia" })
+        // Norwegian has no column, but the system knows its countries.
+        XCTAssertEqual(LocalNames(table, preferred: "nb-NO")?.country("Germany", code: "DE"), "Tyskland")
+    }
+
+    /// A trip without elevations gets its profile from the heights of the land.
+    func testProfileFromTheLand() throws {
+        let r = try XCTUnwrap(Route(open(polarsteps))), places = Storyboard.heightPlaces(r)
+        XCTAssertEqual(places.count, 160)
+        XCTAssertLessThanOrEqual(Storyboard.heightTiles(places).tiles.count, 40)
+        var s = VideoSettings()
+        s.showProfile = true
+        XCTAssertTrue(Storyboard(r, .init(), s).profile.isEmpty)
+        XCTAssertEqual(Storyboard(r, .init(), s, heights: places.indices.map(Double.init)).profile.count, 160)
+    }
+}
+
+final class LogoTests: XCTestCase {
+    /// A map's lower edge as Apple draws it: an apple and a word at the left, small print further along.
+    func testLogoIsToldFromTheSmallPrint() throws {
+        let w = 960, h = 600
+        var p = [UInt8](repeating: 40, count: w * h * 4)
+        func box(_ x: Int, _ y: Int, _ bw: Int, _ bh: Int, _ v: UInt8) {
+            for j in y..<y + bh { for i in x..<x + bw { for c in 0..<3 { p[(j * w + i) * 4 + c] = v } } }
+        }
+        box(30, 540, 36, 42, 230)
+        for i in 0..<4 { box(75 + i * 28, 546, 22, 34, 230) }
+        for i in 0..<5 { box(230 + i * 16, 560, 11, 18, 200) }
+        let m = try XCTUnwrap(LogoCutter.find(p, width: w, height: h, row: w * 4, scale: 3))
+        XCTAssertEqual(m.width, 75 + 3 * 28 + 22 - 30 + 2)
+        XCTAssertEqual(m.height, 44)
+        XCTAssertEqual(m.alpha[0], 0)
+        XCTAssertEqual(m.alpha[m.width * 20 + 10], 255)
+        // Nothing but sea.
+        XCTAssertNil(LogoCutter.find([UInt8](repeating: 9, count: w * h * 4), width: w, height: h, row: w * 4, scale: 3))
+    }
+}

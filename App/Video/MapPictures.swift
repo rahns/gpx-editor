@@ -123,25 +123,37 @@ final class MapPictures: @unchecked Sendable {
     }
 
     /// Waits until all of these are ready for drawing, and as long as it takes for downloading to be allowed.
-    @MainActor func load(_ keys: [Key]) async throws {
+    /// With `patient` off, it returns without those that can't be downloaded now.
+    @MainActor func load(_ keys: [Key], patient: Bool = true) async throws {
         // Marks those already here as in use, so they aren't cleared away for the new ones.
         for key in keys { _ = picture(key) }
-        try await wait(keys, storing: false) { self.has($0) }
+        try await wait(keys, storing: false, patient: patient) { self.has($0) }
     }
 
     /// Waits until all of these are on the phone. `left` hears how many are still to come.
-    @MainActor func store(_ keys: [Key], left: @MainActor (Int) -> Void = { _ in }) async throws {
-        try await wait(keys, storing: true, left: left) { self.isStored($0) }
+    @MainActor func store(_ keys: [Key], patient: Bool = true, left: @MainActor (Int) -> Void = { _ in }) async throws {
+        try await wait(keys, storing: true, patient: patient, left: left) { self.isStored($0) }
     }
 
-    @MainActor private func wait(_ keys: [Key], storing only: Bool, left report: @MainActor (Int) -> Void = { _ in }, until here: (Key) -> Bool) async throws {
+    /// The picture of this tile or, without it, the sharpest one of more around it.
+    func nearest(_ key: Key) -> Key? {
+        var z = key.id.z
+        while z >= TilePicker.minZoom {
+            let k = Key(look: key.look, id: key.id.ancestor(z))
+            if has(k) || isStored(k) { return k }
+            z -= 1
+        }
+        return nil
+    }
+
+    @MainActor private func wait(_ keys: [Key], storing only: Bool, patient: Bool, left report: @MainActor (Int) -> Void = { _ in }, until here: (Key) -> Bool) async throws {
         let began = Date()
         defer { drop(keys) }
         while true {
             try Task.checkCancellation()
             let left = keys.filter { !here($0) }
             report(left.count)
-            if left.isEmpty { return }
+            if left.isEmpty || !patient && Connection.shared.cannotLoad && !left.contains(where: { !only && isStored($0) }) { return }
             if left.contains(where: { gaveUp[$0].map { $0 >= began } ?? false }) { throw Trouble.unavailable }
             for key in left {
                 if !demands.contains(key) { demands.append(key) }
@@ -323,6 +335,7 @@ final class LandLoader: @unchecked Sendable {
 
     let land = TerrainMap()
     @MainActor private var tasks: [TileID: Task<Void, Error>] = [:]
+    @MainActor private var missed: [TileID: Date] = [:]
     private let session: URLSession = {
         let c = URLSessionConfiguration.default
         c.urlCache = MapCache.shared.heights
@@ -336,25 +349,34 @@ final class LandLoader: @unchecked Sendable {
         for t in wanted { try await t.value }
     }
 
+    /// Loads what can be had, and does without the rest: the land is flatter or rougher there.
+    @MainActor func loadWhatThereIs(_ ids: Set<TileID>) async {
+        let now = Date()
+        let wanted = ids.filter { id in !land.has(id) && missed[id].map { now.timeIntervalSince($0) > 60 } ?? true }.map { ($0, task($0)) }
+        for (id, t) in wanted {
+            do { try await t.value; missed[id] = nil } catch { missed[id] = Date() }
+        }
+    }
+
     @MainActor private func task(_ id: TileID) -> Task<Void, Error> {
         if let t = tasks[id] { return t }
-        let metered = Connection.shared.allowsMetered
+        let metered = Connection.shared.allowsMetered, tries = Connection.shared.cannotLoad ? 1 : 3
         let t = Task { [land, session] in
             defer { tasks[id] = nil }
-            let heights = try await Self.fetch(id, session, metered: metered)
+            let heights = try await Self.fetch(id, session, metered: metered, tries: tries)
             land.add(id, heights)
         }
         tasks[id] = t
         return t
     }
 
-    private static func fetch(_ id: TileID, _ session: URLSession, metered: Bool) async throws -> [Float] {
+    private static func fetch(_ id: TileID, _ session: URLSession, metered: Bool, tries: Int) async throws -> [Float] {
         guard let url = URL(string: "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/\(id.z)/\(id.x)/\(id.y).png") else { throw Trouble.unavailable }
         // Heights that are kept on the phone still come from there.
         var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 20)
         request.allowsExpensiveNetworkAccess = metered
         request.allowsCellularAccess = metered
-        for attempt in 0..<3 {
+        for attempt in 0..<tries {
             if attempt > 0 { try await Task.sleep(for: .seconds(Double(attempt))) }
             guard let (data, response) = try? await session.data(for: request), let http = response as? HTTPURLResponse else { continue }
             // Nothing there: sea.

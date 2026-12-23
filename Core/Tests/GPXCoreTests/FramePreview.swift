@@ -75,6 +75,8 @@ func svg(_ items: [OverlayItem], _ w: Int, _ h: Int, background: String, font: S
             s += "<circle cx='\(x)' cy='\(y)' r='\(max(r, 0))' \(ink(fill, "fill")) \(ink(stroke, "stroke")) stroke-width='\(width)'/>"
         case .box(let x, let y, let bw, let bh, let corner, let fill):
             s += "<rect x='\(x)' y='\(y)' width='\(bw)' height='\(bh)' rx='\(corner)' \(ink(fill, "fill"))/>"
+        case .logo(let x, let y, let height, let i, _):
+            s += "<text x='\(x)' y='\(y + height * 0.36)' font-family='modern' font-weight='600' font-size='\(height)' \(ink(i, "fill"))>◆Maps</text>"
         case .shade(let from, let to, let i):
             let id = "g\(s.count)", down = to > from
             s += "<defs><linearGradient id='\(id)' gradientUnits='userSpaceOnUse' x1='0' x2='0' y1='\(from)' y2='\(to)'><stop offset='0' stop-opacity='0'/><stop offset='1' stop-opacity='\(i.alpha)'/></linearGradient></defs><rect x='0' y='\(down ? from : 0)' width='\(w)' height='\(down ? Double(h) - from : from)' fill='url(#\(id))'/>"
@@ -108,6 +110,7 @@ final class FramePreview: XCTestCase {
         let borders = try XCTUnwrap(BorderLines(Data(contentsOf: folder.appendingPathComponent("../../../App/Resources/borders.bin"))))
         let places = PlaceNames(try Data(contentsOf: folder.appendingPathComponent("../../../App/Resources/places.tsv")))
         let countries = try XCTUnwrap(CountryMap(Data(contentsOf: folder.appendingPathComponent("../../../App/Resources/countries.bin"))))
+        let names = try Data(contentsOf: folder.appendingPathComponent("../../../App/Resources/names.tsv"))
         for (n, job) in jobs.enumerated() where only.map({ n % 4 == $0 }) ?? true {
             var settings = VideoSettings()
             if let p = (raw[n]["preset"] as? String).flatMap(VideoPreset.init) { p.apply(to: &settings) }
@@ -115,10 +118,19 @@ final class FramePreview: XCTestCase {
             all.merge(raw[n]["settings"] as? [String: Any] ?? [:]) { $1 }
             settings = VideoSettings.decode(try JSONSerialization.data(withJSONObject: all))
             let route = try XCTUnwrap(Route(try GPXDocument(data: Data(contentsOf: URL(fileURLWithPath: job.gpx)))))
-            let board = Storyboard(route, RouteChoices(), settings, Journey(route, countries))
-            let (w, h) = settings.size(shortSide: job.short)
             let land = TerrainMap()
-            let maker = FrameMaker(board, land: land, borders: borders, places: places, countries: countries, width: w, height: h, measure: RoughText.measure(settings.font))
+            // As the app does for a file without elevations, if "heights" is set.
+            var heights: [Double]?
+            if raw[n]["heights"] as? Bool == true {
+                let there = Storyboard.heightPlaces(route), need = Storyboard.heightTiles(there)
+                for tile in need.tiles { if let h = Self.fetch(tile) { land.add(tile, h) } }
+                heights = land.heights(there, z: need.zoom)
+            }
+            // "language" is like "de-DE".
+            let local = (raw[n]["language"] as? String).flatMap { LocalNames(names, preferred: $0) }
+            let board = Storyboard(route, RouteChoices(), settings, Journey(route, countries), heights: heights)
+            let (w, h) = settings.size(shortSide: job.short)
+            let maker = FrameMaker(board, land: land, borders: borders, places: local?.places(places, countries) ?? places, countries: countries, local: local, width: w, height: h, measure: RoughText.measure(settings.font))
             if let count = ProcessInfo.processInfo.environment["VIDEO_TIMING"].flatMap({ Int($0) }) {
                 // Where the time goes in a stretch of frames, as when a video is made.
                 var spent: [String: Double] = [:]

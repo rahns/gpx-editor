@@ -6,11 +6,12 @@ struct StudioView: View {
     let fileName: String
     /// There's a newer route on its way.
     let waiting: Bool
-    let open: () -> Void
+    let project: ProjectModel
     let editPoints: () -> Void
     @State private var tab = Tab.looks
     @State private var making = false
     @State private var showingAbout = false
+    @State private var full = false
 
     enum Tab: String, CaseIterable {
         case looks = "Looks", story = "Story", map = "Map", camera = "Camera", speed = "Speed", traveller = "Traveller", line = "Line", pins = "Points", text = "Text", format = "Format"
@@ -36,7 +37,7 @@ struct StudioView: View {
             VStack(spacing: 0) {
                 topBar
                 if let board = studio.board {
-                    PreviewView(playback: studio.playback, studio: studio, board: board)
+                    PreviewView(playback: studio.playback, studio: studio, board: board) { full = true }
                         .frame(height: max(g.size.height * 0.47, 120))
                     tabs
                     StudioOptions(studio: studio, tab: tab, board: board)
@@ -64,12 +65,13 @@ struct StudioView: View {
         .background(Color(.systemGroupedBackground))
         .sheet(isPresented: $making, onDismiss: { studio.finishMaking() }) { MakeVideoView(studio: studio) }
         .sheet(isPresented: $showingAbout) { AboutView(studio: studio) }
+        .fullScreenCover(isPresented: $full) { FullPreview(playback: studio.playback, studio: studio) }
     }
 
     private var topBar: some View {
         HStack(spacing: 10) {
             Menu {
-                Button("Open File…", systemImage: "folder", action: open)
+                ProjectMenu(project: project)
                 Divider()
                 Button("About", systemImage: "info.circle") { showingAbout = true }
             } label: {
@@ -81,6 +83,10 @@ struct StudioView: View {
                 .frame(minHeight: 44)
             }
             Spacer(minLength: 0)
+            HStack(spacing: 0) {
+                icon("Undo", "arrow.uturn.backward") { studio.undo() }.disabled(!studio.history.canUndo)
+                icon("Redo", "arrow.uturn.forward") { studio.redo() }.disabled(!studio.history.canRedo)
+            }
             Button { studio.pause(); making = true } label: {
                 Text("Make Video").font(.subheadline.weight(.semibold))
             }
@@ -88,6 +94,13 @@ struct StudioView: View {
             .disabled(studio.board == nil)
         }
         .padding(.horizontal, 16)
+    }
+
+    private func icon(_ title: String, _ symbol: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 17, weight: .medium)).frame(width: 40, height: 44).contentShape(.rect)
+        }
+        .accessibilityLabel(title)
     }
 
     private var tabs: some View {
@@ -122,11 +135,13 @@ struct PreviewView: View {
     @ObservedObject private var connection = Connection.shared
     let studio: StudioModel
     let board: Storyboard
+    let enlarge: () -> Void
 
-    init(playback: Playback, studio: StudioModel, board: Storyboard) {
+    init(playback: Playback, studio: StudioModel, board: Storyboard, enlarge: @escaping () -> Void) {
         self.playback = playback
         self.studio = studio
         self.board = board
+        self.enlarge = enlarge
     }
 
     var body: some View {
@@ -143,14 +158,14 @@ struct PreviewView: View {
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if playback.loading, !connection.isBlocked {
+                if playback.loading, !connection.cannotLoad {
                     ProgressView().controlSize(.small).tint(.white).padding(7).background(.black.opacity(0.35), in: .circle).padding(8)
                         .accessibilityLabel("Loading the map")
                 }
             }
             .overlay(alignment: .bottom) {
-                if playback.loading, connection.isBlocked {
-                    Label("Waiting for Wi‑Fi to load maps", systemImage: "wifi.slash").font(.caption.weight(.medium))
+                if playback.loading, connection.cannotLoad {
+                    Label(connection.isOffline ? "Offline: showing the maps on this phone" : "Waiting for Wi‑Fi to load maps", systemImage: "wifi.slash").font(.caption.weight(.medium))
                         .padding(.horizontal, 12).padding(.vertical, 7).background(.regularMaterial, in: .capsule).padding(8)
                 }
             }
@@ -159,22 +174,93 @@ struct PreviewView: View {
             .onTapGesture { studio.togglePlay() }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Preview of the video")
-            HStack(spacing: 10) {
-                Button { studio.togglePlay() } label: {
-                    Image(systemName: playback.playing ? "pause.fill" : "play.fill").font(.system(size: 19)).frame(width: 44, height: 40).contentShape(.rect)
+            HStack(spacing: 6) {
+                PlayControls(playback: playback, studio: studio, duration: board.duration)
+                Button(action: enlarge) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 16, weight: .medium)).frame(width: 40, height: 40).contentShape(.rect)
                 }
-                .accessibilityLabel(playback.playing ? "Pause" : "Play")
-                Slider(value: Binding(get: { min(playback.time, board.duration) }, set: { studio.seek($0) }), in: 0...max(board.duration, 0.1))
-                    .accessibilityLabel("Place in the video")
-                Text("\(clock(playback.time)) / \(clock(board.duration))").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .accessibilityLabel("Full Screen")
             }
         }
         .padding(.horizontal, 12)
+    }
+}
+
+struct PlayControls: View {
+    @ObservedObject var playback: Playback
+    let studio: StudioModel
+    let duration: Double
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button { studio.togglePlay() } label: {
+                Image(systemName: playback.playing ? "pause.fill" : "play.fill").font(.system(size: 19)).frame(width: 44, height: 40).contentShape(.rect)
+            }
+            .accessibilityLabel(playback.playing ? "Pause" : "Play")
+            Slider(value: Binding(get: { min(playback.time, duration) }, set: { studio.seek($0) }), in: 0...max(duration, 0.1))
+                .accessibilityLabel("Place in the video")
+            Text("\(clock(playback.time)) / \(clock(duration))").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
     }
 
     private func clock(_ t: Double) -> String {
         let s = Int(t.rounded())
         return "\(s / 60):" + String(format: "%02d", s % 60)
+    }
+}
+
+/// Nothing but the video. Wide ones lie on their side, for a phone that's turned.
+struct FullPreview: View {
+    @ObservedObject var playback: Playback
+    @ObservedObject var studio: StudioModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var controls = true
+
+    var body: some View {
+        let wide = (studio.board?.settings.aspect.ratio ?? 1) > 1.1
+        GeometryReader { g in
+            screen
+                .frame(width: wide ? g.size.height : g.size.width, height: wide ? g.size.width : g.size.height)
+                .rotationEffect(.degrees(wide ? 90 : 0))
+                .frame(width: g.size.width, height: g.size.height)
+        }
+        .background(.black)
+        .statusBarHidden()
+        .persistentSystemOverlays(controls ? .automatic : .hidden)
+        .environment(\.colorScheme, .dark)
+        .onAppear { studio.isFull = true; if !playback.playing { studio.togglePlay() } }
+        .onDisappear { studio.isFull = false }
+        .onChange(of: playback.playing) { _, now in if !now { withAnimation { controls = true } } }
+        // The controls get out of the way while it plays.
+        .task(id: "\(controls) \(playback.playing)") {
+            guard controls, playback.playing else { return }
+            try? await Task.sleep(for: .seconds(2.5))
+            if !Task.isCancelled { withAnimation { controls = false } }
+        }
+    }
+
+    private var screen: some View {
+        ZStack {
+            if let image = playback.image { Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fit) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(.rect)
+        .onTapGesture { withAnimation { controls.toggle() } }
+        .accessibilityAction(named: "Show or Hide Controls") { controls.toggle() }
+        .overlay(alignment: .topTrailing) {
+            if controls {
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark").font(.system(size: 16, weight: .semibold)).frame(width: 44, height: 44).background(.regularMaterial, in: .circle).contentShape(.circle)
+                }
+                .buttonStyle(.plain).padding(16).accessibilityLabel("Close")
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if controls {
+                PlayControls(playback: playback, studio: studio, duration: studio.board?.duration ?? 0)
+                    .padding(.horizontal, 12).padding(.vertical, 4).background(.regularMaterial, in: .rect(cornerRadius: 16)).padding(16)
+            }
+        }
     }
 }
 
@@ -202,10 +288,11 @@ struct MakeVideoView: View {
                 }
         }
         .alert("You're on Mobile Data", isPresented: $warning) {
-            Button("Continue") { studio.make(inClips: inClips) }
+            Button("Continue") { studio.make(inClips: inClips, mobileData: true) }
+            if studio.settings.previewMap { Button("Only Use Maps on This Phone") { studio.make(inClips: inClips, mobileData: false) } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Making a video downloads a lot of map pictures. On mobile data or a hotspot, that can use up your allowance or cost extra.")
+            Text("Making a video can download a lot of map pictures. On mobile data or a hotspot, that can use up your allowance or cost extra.")
         }
         .interactiveDismissDisabled(working)
         .presentationDetents([.medium, .large])
@@ -216,8 +303,11 @@ struct MakeVideoView: View {
     init(studio: StudioModel) { self.studio = studio }
 
     private func begin() {
-        if connection.isMetered { warning = true } else { studio.make(inClips: inClips) }
+        if connection.isMetered, !connection.wifiOnly { warning = true } else { studio.make(inClips: inClips, mobileData: false) }
     }
+
+    /// Without a full-quality map, a video can be made with what there is.
+    private var stuck: Bool { !studio.settings.previewMap && connection.cannotLoad }
 
     @ViewBuilder private var content: some View {
         switch studio.making {
@@ -228,7 +318,7 @@ struct MakeVideoView: View {
             ContentUnavailableView {
                 Label("The Video Wasn't Made", systemImage: "exclamationmark.triangle")
             } description: { Text(why) } actions: {
-                Button("Try Again", action: begin).buttonStyle(.borderedProminent).disabled(connection.isBlocked)
+                Button("Try Again", action: begin).buttonStyle(.borderedProminent).disabled(stuck)
             }
         }
     }
@@ -250,16 +340,18 @@ struct MakeVideoView: View {
             Section {
                 LabeledContent("Size", value: "\(size.width) × \(size.height)")
                 LabeledContent("Frames per Second", value: "\(s.fps)")
-            } footer: {
-                Text("Every frame gets its own full-quality map, so this can take a few minutes. Once the map has loaded, you can use other apps meanwhile.")
             }
+            MapDetailSection(studio: studio)
             Section {
                 Toggle("Wi‑Fi Only", isOn: $connection.wifiOnly)
             } footer: {
-                if connection.isBlocked { Text("The phone isn't on Wi‑Fi. Connect to it, or turn this off to use mobile data.") }
+                if connection.isBlocked || connection.isOffline {
+                    Text((connection.isOffline ? "The phone is offline. " : "The phone isn't on Wi‑Fi. ")
+                        + (stuck ? "Connect it, or choose As in the Preview to use the maps that are on the phone." : "The video uses the maps that are on the phone."))
+                } else { Text("Once the map has loaded, you can use other apps while the video is made.") }
             }
             Section {
-                Button { begin() } label: { Text("Start").font(.headline).frame(maxWidth: .infinity) }.disabled(connection.isBlocked)
+                Button { begin() } label: { Text("Start").font(.headline).frame(maxWidth: .infinity) }.disabled(stuck)
             }
         }
     }
@@ -274,7 +366,7 @@ struct MakeVideoView: View {
             Text(min(max(now.step, 0), 1), format: .percent.precision(.fractionLength(0))).font(.system(size: 52, weight: .bold, design: .rounded)).monospacedDigit()
             ProgressView(value: min(max(now.step, 0), 1)).padding(.horizontal, 40)
             Text(now.number).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-            if connection.isBlocked {
+            if connection.isBlocked, !studio.settings.previewMap {
                 Label("Waiting for Wi‑Fi", systemImage: "wifi.slash").font(.subheadline.weight(.semibold))
                 if !connection.wifiOnly { Button("Use Mobile Data") { connection.agree() }.buttonStyle(.bordered) }
             } else {

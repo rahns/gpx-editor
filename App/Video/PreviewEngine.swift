@@ -37,6 +37,9 @@ final class Studio: @unchecked Sendable {
     let borders: BorderLines
     let places: PlaceNames
     let countries: CountryMap
+    /// Nil when the phone's language is English.
+    let local: LocalNames?
+    private let localPlaces: PlaceNames
 
     init() throws {
         renderer = try FrameRenderer()
@@ -47,11 +50,13 @@ final class Studio: @unchecked Sendable {
         borders = file("borders", "bin").flatMap { BorderLines($0) } ?? .none
         places = file("places", "tsv").map { PlaceNames($0) } ?? .none
         countries = file("countries", "bin").flatMap { CountryMap($0) } ?? .none
+        local = LocalNames(file("names", "tsv") ?? Data(), preferred: Locale.preferredLanguages.first ?? "en")
+        localPlaces = local?.places(places, countries) ?? places
     }
 
     func source(_ board: Storyboard, shortSide: Int, sticker: FrameSource.Sticker?) -> FrameSource {
-        let size = board.settings.size(shortSide: shortSide)
-        let maker = FrameMaker(board, land: lands.land, borders: borders, places: places, countries: countries, width: size.width, height: size.height,
+        let size = board.settings.size(shortSide: shortSide), own = board.settings.localNames ? local : nil
+        let maker = FrameMaker(board, land: lands.land, borders: borders, places: own == nil ? places : localPlaces, countries: countries, local: own, width: size.width, height: size.height,
                                measure: OverlayPainter.measure(board.settings.font))
         return FrameSource(maker: maker, look: MapPictures.Look(board.settings), sticker: sticker)
     }
