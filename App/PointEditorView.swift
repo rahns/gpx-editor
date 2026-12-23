@@ -34,8 +34,7 @@ struct PointEditorView: View {
                 Button("Show Everything", systemImage: "arrow.up.left.and.arrow.down.right") { model.look(at: .everything) }
                 Toggle("Satellite Map", systemImage: "globe", isOn: $model.satellite)
                 Divider()
-                ShareAppButton()
-                Button("Help and About", systemImage: "questionmark.circle") { showingAbout = true }
+                Button("About", systemImage: "info.circle") { showingAbout = true }
             } label: {
                 HStack(spacing: 6) {
                     VStack(alignment: .leading, spacing: 1) {

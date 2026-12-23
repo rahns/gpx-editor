@@ -105,7 +105,7 @@ private struct WelcomeView: View {
                 Text(text).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 Button(action: open) { Text("Open GPX File").font(.headline).frame(minWidth: 200) }
                     .buttonStyle(.borderedProminent).controlSize(.large)
-                Button("Help and About") { showingAbout = true }.font(.subheadline).padding(.top, 4)
+                Button("About") { showingAbout = true }.font(.subheadline).padding(.top, 4)
             }
         }
         .padding(32)

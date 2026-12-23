@@ -71,8 +71,7 @@ struct StudioView: View {
             Menu {
                 Button("Open File…", systemImage: "folder", action: open)
                 Divider()
-                ShareAppButton()
-                Button("Help and About", systemImage: "questionmark.circle") { showingAbout = true }
+                Button("About", systemImage: "info.circle") { showingAbout = true }
             } label: {
                 HStack(spacing: 6) {
                     Text(fileName).font(.headline).lineLimit(1).truncationMode(.middle)
@@ -339,7 +338,7 @@ struct AboutView: View {
                     .font(.footnote)
                 }
             }
-            .navigationTitle("Help and About")
+            .navigationTitle("About")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
