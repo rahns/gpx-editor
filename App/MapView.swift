@@ -3,6 +3,8 @@ import SwiftUI
 
 struct MapView: UIViewRepresentable {
     @ObservedObject var model: EditorModel
+    /// Height of what lies over the bottom of the map, above the tab bar.
+    let covered: CGFloat
 
     func makeCoordinator() -> MapCoordinator { MapCoordinator(model) }
 
@@ -18,7 +20,14 @@ struct MapView: UIViewRepresentable {
         return map
     }
 
-    func updateUIView(_ map: MKMapView, context: Context) { context.coordinator.sync() }
+    func updateUIView(_ map: MKMapView, context: Context) {
+        // Apple's logo and the Legal link follow the margins, and have to stay in view.
+        if context.coordinator.covered != covered {
+            context.coordinator.covered = covered
+            map.layoutMargins = UIEdgeInsets(top: 8, left: 16, bottom: covered + 6, right: 16)
+        }
+        context.coordinator.sync()
+    }
 }
 
 final class HandleAnnotation: MKPointAnnotation {
@@ -136,6 +145,8 @@ final class AreaView: UIView {
 
 @MainActor
 final class MapCoordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
+    /// The last height the margins were set for.
+    var covered: CGFloat = -1
     private let model: EditorModel
     private weak var map: MKMapView?
     private let overlay = TrackOverlay()

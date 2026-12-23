@@ -8,17 +8,20 @@ struct PointEditorView: View {
     @State private var showingList = false
     @State private var showingAbout = false
     @State private var editing: PointRef?
+    /// How much of the map the controls at the bottom cover.
+    @State private var covered: CGFloat = 0
 
     var body: some View {
         ZStack {
-            MapView(model: model).ignoresSafeArea()
+            MapView(model: model, covered: covered).ignoresSafeArea()
             VStack(spacing: 0) {
                 topBar
                 Spacer()
                 bottom
+                    .padding(.bottom, 8)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { covered = $0 }
             }
             .padding(.horizontal, 12)
-            .padding(.bottom, 8)
         }
         .sheet(isPresented: $showingAbout) { AboutView(studio: studio) }
         .sheet(isPresented: $showingList) { PointListView(model: model) }
