@@ -16,7 +16,7 @@
     "UIDeviceFamily": [1],
     "UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait"],
     "ITSAppUsesNonExemptEncryption": false,
-    "LSSupportsOpeningDocumentsInPlace": true,
+    "LSSupportsOpeningDocumentsInPlace": false,
     "CFBundleDocumentTypes": [
       {
         "CFBundleTypeName": "GPX File",

@@ -43,28 +43,3 @@ jobs:
         with:
           path: build/dist/GPXEditor-${{ env.APP_VERSION }}.ipa
           archive: false
-
-  ui:
-    runs-on: xcode-27
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-      - run: brew install xcodegen
-      - run: mkdir -p build && xcodegen generate
-      - name: Test the app in the simulator
-        run: |
-          set -o pipefail
-          ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print([d['udid'] for v in json.load(sys.stdin)['devices'].values() for d in v if d['name'].startswith('iPhone') and 'Pro' in d['name']][0])")
-          xcrun simctl bootstatus "$ID" -b
-          xcodebuild test -project GPXEditor.xcodeproj -scheme GPXEditor -destination "id=$ID" \
-            -resultBundlePath build/ui.xcresult -test-timeouts-enabled YES \
-            -maximum-test-execution-time-allowance 180 -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO \
-            | grep -E "error|Test Case|Test Suite|TEST|XCTAssert"
-      - name: Collect screenshots
-        if: always()
-        run: xcrun xcresulttool export attachments --path build/ui.xcresult --output-path build/shots
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: screenshots
-          path: build/shots

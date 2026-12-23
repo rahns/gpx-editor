@@ -28,3 +28,9 @@ Files must be UTF-8. Maps come from Apple and need a connection; the GPX file it
 - **Xcode:** `brew install xcodegen && xcodegen generate`.
 
 `Core/` is the parser, editing engine and geometry, with no UI. `App/` is the app.
+
+## Testing
+
+`swift test --package-path Core` tests the engine, on a Mac or on Linux. To also check real files, put them in a folder
+and set `GPX_SAMPLES` to its path: each one is opened, edited, saved, read back and undone. The app's screens have no
+automated tests.

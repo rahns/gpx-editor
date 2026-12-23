@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct ContentView: View {
     @ObservedObject var model: EditorModel
@@ -25,12 +24,12 @@ struct ContentView: View {
                 ProgressView().controlSize(.large).padding(24).background(.regularMaterial, in: .rect(cornerRadius: 16))
             }
         }
-        // `.item` as well: GPX has no system type, and some apps save it as plain data.
-        .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(filenameExtension: "gpx") ?? .xml, .xml, .item]) {
-            switch $0 {
-            case .success(let url): model.requestOpen(url)
-            case .failure(let e): model.message = e.localizedDescription
+        .sheet(isPresented: $importing) {
+            DocumentPicker { url in
+                importing = false
+                if let url { model.requestOpen(url) }
             }
+            .ignoresSafeArea()
         }
         .sheet(isPresented: $showingList) { PointListView(model: model) }
         .sheet(item: $editing) { EditPointView(model: model, ref: $0) }
