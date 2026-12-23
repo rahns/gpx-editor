@@ -129,17 +129,18 @@ final class MapPictures: @unchecked Sendable {
         try await wait(keys, storing: false) { self.has($0) }
     }
 
-    /// Waits until all of these are on the phone.
-    @MainActor func store(_ keys: [Key]) async throws {
-        try await wait(keys, storing: true) { self.isStored($0) }
+    /// Waits until all of these are on the phone. `left` hears how many are still to come.
+    @MainActor func store(_ keys: [Key], left: @MainActor (Int) -> Void = { _ in }) async throws {
+        try await wait(keys, storing: true, left: left) { self.isStored($0) }
     }
 
-    @MainActor private func wait(_ keys: [Key], storing only: Bool, until here: (Key) -> Bool) async throws {
+    @MainActor private func wait(_ keys: [Key], storing only: Bool, left report: @MainActor (Int) -> Void = { _ in }, until here: (Key) -> Bool) async throws {
         let began = Date()
         defer { drop(keys) }
         while true {
             try Task.checkCancellation()
             let left = keys.filter { !here($0) }
+            report(left.count)
             if left.isEmpty { return }
             if left.contains(where: { gaveUp[$0].map { $0 >= began } ?? false }) { throw Trouble.unavailable }
             for key in left {

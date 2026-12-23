@@ -278,6 +278,9 @@ struct MakeVideoView: View {
                 if !connection.wifiOnly { Button("Use Mobile Data") { connection.agree() }.buttonStyle(.bordered) }
             } else {
                 Text(now.stage == .loading ? "Loading the map" : "Drawing the video").font(.subheadline.weight(.semibold))
+                if now.stage == .loading, let size = now.size {
+                    Text("About \(size)").font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+                }
                 Text(now.stage == .loading ? "Keep the app open for this part: iOS only loads maps while it's on the screen." : Self.leaving)
                     .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 32)
             }

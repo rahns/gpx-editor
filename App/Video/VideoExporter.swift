@@ -27,6 +27,17 @@ enum VideoExporter {
         var part = 0.0
         /// Nothing happens until the app is opened.
         var waits = false
+        /// Bytes of map loaded for this video, and about how many it will be. 0 if it's all on the phone already.
+        var loaded = 0
+        var expected = 0
+
+        /// Like "0.2 / 1.3 GB".
+        var size: String? {
+            guard expected > 0 else { return nil }
+            let big = expected >= 1_000_000_000, unit = big ? 1e9 : 1e6
+            func number(_ bytes: Int) -> String { (Double(bytes) / unit).formatted(.number.precision(.fractionLength(big ? 1 : 0))) }
+            return "\(number(loaded)) / \(number(expected)) \(big ? "GB" : "MB")"
+        }
 
         var text: String {
             if waits { return "Open GPX to Reel to carry on" }
@@ -90,6 +101,22 @@ enum VideoExporter {
     private static func loadMaps(_ source: FrameSource, _ studio: Studio, _ pieces: [Piece], _ total: Int, _ progress: @escaping @MainActor @Sendable (Progress) -> Void) async throws {
         let fps = source.settings.fps, maker = source.maker, maps = studio.maps
         var done = 0, seen: Set<TileID> = []
+        // Counted beforehand at a few moments per second, which finds nearly all of them.
+        var missing: Set<TileID> = []
+        for piece in pieces {
+            for i in stride(from: 0, to: frames(piece, fps), by: max(fps / 6, 1)) {
+                try Task.checkCancellation()
+                missing.formUnion(maker.tilesNeeded(at: time(i, piece, maker, fps)))
+            }
+        }
+        let count = missing.filter { !maps.isStored(.init(look: source.look, id: $0)) }.count, before = MapCache.shared.added
+        var got = 0
+        /// iOS doesn't say how much it downloads, so this goes by the size of the pictures so far. The first few say little.
+        @Sendable func now(_ part: Double, _ got: Int, _ left: Int, waits: Bool = false) -> Progress {
+            let loaded = MapCache.shared.added - before, total = max(count, got + left)
+            let each = Double(loaded + 10 * 400_000) / Double(got + 10)
+            return Progress(part: part, waits: waits, loaded: loaded, expected: total == 0 ? 0 : loaded + Int(each * Double(total - got)))
+        }
         for piece in pieces {
             let count = frames(piece, fps)
             // A second at a time: which pictures are needed depends a little on the hills.
@@ -97,16 +124,23 @@ enum VideoExporter {
                 try Task.checkCancellation()
                 let times = (from..<min(from + fps, count)).map { time($0, piece, maker, fps) }
                 let part = loadingShare * Double(done) / Double(total)
-                await progress(Progress(part: part))
-                try await hills(times.reduce(into: Set<TileID>()) { $0.formUnion(maker.landNeeded(at: $1)) }, studio) { await progress(Progress(part: part, waits: $0)) }
+                await progress(now(part, got, 0))
+                try await hills(times.reduce(into: Set<TileID>()) { $0.formUnion(maker.landNeeded(at: $1)) }, studio) { await progress(now(part, got, 0, waits: $0)) }
                 var wanted: [MapPictures.Key] = []
                 for t in times {
                     for id in maker.tilesNeeded(at: t) where seen.insert(id).inserted { wanted.append(.init(look: source.look, id: id)) }
                 }
                 let keys = wanted.filter { !maps.isStored($0) }
                 if !keys.isEmpty {
-                    if await MainActor.run(body: { BackgroundWork.shared.isAway }) { try await comeBack(Progress(part: part, waits: true), progress) }
-                    try await maps.store(keys)
+                    if await MainActor.run(body: { BackgroundWork.shared.isAway }) { try await comeBack(now(part, got, keys.count, waits: true), progress) }
+                    let sofar = got
+                    var last = -1
+                    try await maps.store(keys) { left in
+                        guard left != last else { return }
+                        last = left
+                        progress(now(part, sofar + keys.count - left, left))
+                    }
+                    got += keys.count
                 }
                 done += times.count
             }

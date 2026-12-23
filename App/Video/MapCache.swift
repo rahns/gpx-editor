@@ -35,6 +35,7 @@ final class MapCache: @unchecked Sendable {
     private let queue = DispatchQueue(label: "map cache", qos: .utility)
     private let lock = NSLock()
     private var written = 0
+    private var everything = 0
     private var held = false
     /// Heights of the land, as they came from the server.
     let heights: URLCache
@@ -82,11 +83,19 @@ final class MapCache: @unchecked Sendable {
         guard (try? (data as Data).write(to: file(name), options: .atomic)) != nil else { return false }
         lock.lock()
         written += data.length
+        everything += data.length
         let full = written > 50_000_000
         if full { written = 0 }
         lock.unlock()
         if full { queue.async { self.trim() } }
         return true
+    }
+
+    /// Bytes of all pictures added since the app was opened.
+    var added: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return everything
     }
 
     /// While a video is made, nothing it may still need is cleared out.
