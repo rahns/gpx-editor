@@ -48,6 +48,7 @@ struct ContentView: View {
     private var welcome: some View {
         VStack(spacing: 16) {
             Image(systemName: "point.topleft.down.to.point.bottomright.curvepath").font(.system(size: 44)).foregroundStyle(.tint)
+                .accessibilityHidden(true)
             Text("Open a GPX file to edit its points").font(.headline).multilineTextAlignment(.center)
             Button { importing = true } label: { Text("Open File").frame(minWidth: 160) }
                 .buttonStyle(.borderedProminent).controlSize(.large)
@@ -71,6 +72,7 @@ struct ContentView: View {
                         Text("\(model.document?.pointCount ?? 0) points").font(.caption).foregroundStyle(.secondary).monospacedDigit()
                     }
                     Image(systemName: "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
                 }
                 .foregroundStyle(Color.primary)
                 .padding(.horizontal, 14).frame(height: 48)
@@ -213,6 +215,7 @@ struct ActionLabel: View {
     var body: some View {
         VStack(spacing: 5) {
             Image(systemName: symbol).font(.system(size: 19, weight: .medium)).frame(height: 22)
+                .accessibilityHidden(true)
             Text(title).font(.caption.weight(.medium)).lineLimit(1)
         }
         .frame(maxWidth: .infinity, minHeight: 52)

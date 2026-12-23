@@ -169,8 +169,10 @@ final class EditingTests: XCTestCase {
 
     func testInsertAtTheEndsLeavesTimeEmpty() throws {
         var e = try open(polarsteps)
-        XCTAssertTrue(e[e.insert(list: 1, at: 3, lat: 53, lon: 5)!]!.time.isNaN)
-        XCTAssertTrue(e[e.insert(list: 1, at: 0, lat: 40, lon: 1)!]!.time.isNaN)
+        let last = e.insert(list: 1, at: 3, lat: 53, lon: 5)!
+        XCTAssertTrue(e[last]!.time.isNaN)
+        let first = e.insert(list: 1, at: 0, lat: 40, lon: 1)!
+        XCTAssertTrue(e[first]!.time.isNaN)
         XCTAssertEqual(e.document.lists[0].points.first?.lat, 40)
         XCTAssertEqual(e.document.lists[0].points.last?.lat, 53)
         assertValidXML(try text(e))
