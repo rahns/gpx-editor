@@ -159,8 +159,11 @@ final class FramePreview: XCTestCase {
                 let time = t < 0 ? board.duration + t : t
                 for tile in maker.landNeeded(at: time) where !land.has(tile) { if let h = Self.fetch(tile) { land.add(tile, h) } }
                 let began = Date()
-                let scene = maker.scene(at: time)
+                var scene = maker.scene(at: time)
                 let ms = Date().timeIntervalSince(began) * 1000
+                // The shapes as the graphics chip gets them; the text is added by whatever shows the picture.
+                for case .shapes(let v) in OverlayMesh.build(scene.overlay, width: Double(w), height: Double(h)) { scene.model += v }
+                scene.overlay = scene.overlay.filter { if case .text = $0 { true } else if case .logo = $0 { true } else { false } }
                 // Hills to colour the made-up map with, where the scene itself has none.
                 let paint = TerrainMap()
                 for tile in Set(scene.tiles.map { $0.pick.id.ancestor(min($0.pick.id.z, 11)) }) { if let h = Self.fetch(tile) { paint.add(tile, h) } }

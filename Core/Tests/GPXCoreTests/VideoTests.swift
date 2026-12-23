@@ -317,9 +317,13 @@ final class VideoTests: XCTestCase {
 
     func testMapData() throws {
         let b = try borders()
-        XCTAssertGreaterThan(b.countries.count, 300)
-        XCTAssertGreaterThan(b.states.count, 3000)
-        for l in b.countries + b.states { XCTAssertTrue(l.box.minX >= 0 && l.box.maxX <= Geo.world && l.box.minY >= 0 && l.box.maxY <= Geo.world) }
+        let fine = b.lines(.countries, step: 1), states = b.lines(.states, step: 1)
+        XCTAssertGreaterThan(fine.count, 300)
+        XCTAssertGreaterThan(states.count, 3000)
+        let rough = b.lines(.countries, step: Geo.world / 2000)
+        XCTAssertLessThan(rough.reduce(0) { $0 + $1.points.count } * 4, fine.reduce(0) { $0 + $1.points.count })
+        for l in rough { XCTAssertEqual(l.points.count, l.directions.count) }
+        for l in fine + states { XCTAssertTrue(l.box.minX >= 0 && l.box.maxX <= Geo.world && l.box.minY >= 0 && l.box.maxY <= Geo.world) }
         let all = try places().places
         XCTAssertTrue(all.contains { $0.isCountry && $0.name == "Portugal" })
         XCTAssertTrue(all.contains { !$0.isCountry && $0.name == "Bangkok" })

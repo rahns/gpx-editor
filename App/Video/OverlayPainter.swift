@@ -20,6 +20,26 @@ enum OverlayPainter {
 
     private static let fonts = Fonts()
 
+    private final class Widths: @unchecked Sendable {
+        private let lock = NSLock()
+        private var made: [String: Double] = [:]
+
+        func get(_ key: String, _ make: () -> Double) -> Double {
+            lock.lock()
+            let known = made[key]
+            lock.unlock()
+            if let known { return known }
+            let w = make()
+            lock.lock()
+            defer { lock.unlock() }
+            if made.count > 4000 { made = [:] }
+            made[key] = w
+            return w
+        }
+    }
+
+    private static let widths = Widths()
+
     static func font(_ style: VideoSettings.Font, _ size: Double, _ weight: OverlayItem.Weight) -> UIFont {
         // Whole and half sizes are enough, and keep the number of fonts down while things grow and shrink.
         let size = CGFloat(max((size * 2).rounded() / 2, 1))
@@ -48,7 +68,11 @@ enum OverlayPainter {
 
     static func measure(_ style: VideoSettings.Font) -> @Sendable (String, Double, OverlayItem.Weight) -> Double {
         { string, size, weight in
-            Double((string as NSString).size(withAttributes: [.font: font(style, size, weight)]).width)
+            // Asked for every label of every frame, at sizes that are never quite the same twice.
+            let round = OverlayMesh.roundSize(size)
+            return widths.get("\(style.rawValue) \(round) \(weight) \(string)") {
+                Double((string as NSString).size(withAttributes: [.font: font(style, round, weight)]).width)
+            } * size / round
         }
     }
 

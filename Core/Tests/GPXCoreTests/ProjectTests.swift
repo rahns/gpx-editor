@@ -175,3 +175,61 @@ final class LogoTests: XCTestCase {
         XCTAssertNil(LogoCutter.find([UInt8](repeating: 9, count: w * h * 4), width: w, height: h, row: w * 4, scale: 3))
     }
 }
+
+final class DrawingTests: XCTestCase {
+    /// The surface's directions, worked out, are those one gets by trying places next to it.
+    func testAxesFollowTheSurface() {
+        for width in [Geo.world / 2, Geo.world / 60, Geo.world / 300, Geo.world / 5000] {
+            let v = CameraView(CameraState(x: Geo.world * 0.52, y: Geo.world * 0.4, width: width, heading: 0.4, tilt: 0.7), width: 1080, height: 1920, round: true)
+            for (dx, dy) in [(0.0, 0.0), (0.3, 0.1), (-0.2, -0.3), (0.01, -0.02)] {
+                let x = v.state.x + dx * Geo.world, y = v.state.y + dy * Geo.world, e = Geo.world * 1e-6
+                let a = v.axes(x, y), east = unit(v.local(x + e, y) - v.local(x - e, y)), north = unit(v.local(x, y - e) - v.local(x, y + e))
+                XCTAssertGreaterThan(dot(a.east, east), 0.99999)
+                XCTAssertGreaterThan(dot(a.north, north), 0.99999)
+                XCTAssertGreaterThan(dot(a.up, unit(cross(east, north))), 0.99999)
+            }
+        }
+    }
+
+    private func area(_ item: OverlayItem) -> Double {
+        var sum = 0.0
+        for case .shapes(let v) in OverlayMesh.build([item], width: 200, height: 200) {
+            for i in stride(from: 0, to: v.count, by: 3) {
+                let p = (0..<3).map { k -> SIMD2<Double> in
+                    let q = v[i + k].position
+                    return SIMD2(Double(q.x + 1) * 100, Double(1 - q.y) * 100)
+                }
+                let a = p[1] - p[0], b = p[2] - p[0]
+                let twice: Double = a.x * b.y - a.y * b.x
+                sum += abs(twice) / 2
+            }
+        }
+        return sum
+    }
+
+    func testShapesCoverWhatTheyShould() {
+        let ink = OverlayItem.Ink(.white)
+        XCTAssertEqual(area(.box(x: 10, y: 10, width: 100, height: 40, corner: 0, fill: ink)), 4000, accuracy: 1)
+        XCTAssertEqual(area(.box(x: 10, y: 10, width: 100, height: 40, corner: 20, fill: ink)), 60 * 40 + .pi * 400, accuracy: 8)
+        XCTAssertEqual(area(.circle(x: 100, y: 100, r: 30, fill: ink, stroke: nil, width: 0)), .pi * 900, accuracy: 10)
+        XCTAssertEqual(area(.circle(x: 100, y: 100, r: 30, fill: nil, stroke: ink, width: 6)), Double.pi * 360, accuracy: 10)
+        // A jagged profile, both ways round.
+        let tops = (0...40).map { i -> SIMD2<Double> in SIMD2(10 + Double(i) * 4, 100 - Double(i * 37 % 50)) }
+        var wanted = 0.0
+        for i in 1...40 { wanted += 4 * (150 - (tops[i].y + tops[i - 1].y) / 2) }
+        let all = [SIMD2(10.0, 150.0)] + tops + [SIMD2(170.0, 150.0)]
+        XCTAssertEqual(area(.path(all, closed: true, fill: ink, stroke: nil, width: 0)), wanted, accuracy: 1)
+        XCTAssertEqual(area(.path(all.reversed(), closed: true, fill: ink, stroke: nil, width: 0)), wanted, accuracy: 1)
+        XCTAssertEqual(area(.shade(from: 50, to: 150, ink: ink)), 200 * 150, accuracy: 1)
+        XCTAssertEqual(area(.path([SIMD2(20, 20), SIMD2(20, 80)], closed: false, fill: nil, stroke: ink, width: 4)), 64 * 4, accuracy: 1)
+    }
+
+    func testTextSizesComeInSteps() {
+        for s in stride(from: 1.0, to: 400, by: 0.37) {
+            let r = OverlayMesh.roundSize(s)
+            XCTAssertGreaterThanOrEqual(r, s * 0.9999)
+            XCTAssertLessThan(r, s * 1.081)
+            XCTAssertEqual(OverlayMesh.roundSize(r), r, accuracy: r * 1e-6)
+        }
+    }
+}

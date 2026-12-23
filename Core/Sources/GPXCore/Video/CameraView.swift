@@ -112,17 +112,37 @@ struct CameraView: Sendable {
         V3(dot(d, east), dot(d, north), dot(d, zenith)) * (radius + metres * up) - V3(0, 0, radius)
     }
 
+    /// The same for a place whose `direction` is known.
+    func local(_ x: Double, _ y: Double, direction d: V3, metres: Double = 0) -> V3 {
+        let flat = V3(x - state.x, state.y - y, metres * up)
+        guard globe > 0 else { return flat }
+        return globe < 1 ? flat + (ballPlace(d, metres: metres) - flat) * globe : ballPlace(d, metres: metres)
+    }
+
     /// East, north and straight up at a place.
     func axes(_ x: Double, _ y: Double) -> (east: V3, north: V3, up: V3) {
-        guard globe > 0 else { return (V3(1, 0, 0), V3(0, 1, 0), V3(0, 0, 1)) }
-        let e = max(state.width * 1e-4, 1)
-        let a = unit(local(x + e, y) - local(x - e, y)), b = unit(local(x, y - e) - local(x, y + e))
+        globe > 0 ? axes(Self.direction(x, y)) : (V3(1, 0, 0), V3(0, 1, 0), V3(0, 0, 1))
+    }
+
+    /// Which way the surface goes, worked out rather than tried: this is asked for every point of every border.
+    private func axes(_ d: V3) -> (east: V3, north: V3, up: V3) {
+        let c = max((d.x * d.x + d.y * d.y).squareRoot(), 1e-12), k = radius * 2 * .pi / Geo.world * globe, flat = 1 - globe
+        func turned(_ v: V3) -> V3 { V3(dot(v, east), dot(v, north), dot(v, zenith)) * k }
+        let a = unit(V3(flat, 0, 0) + turned(V3(-d.y, d.x, 0))), b = unit(V3(0, flat, 0) + turned(V3(-d.z * d.x, -d.z * d.y, c * c)))
         return (a, b, unit(cross(a, b)))
     }
 
     /// False on the far side of the Earth.
     func facing(_ x: Double, _ y: Double) -> Bool {
         globe == 0 || dot(axes(x, y).up, eye - local(x, y)) > 0
+    }
+
+    func facing(direction d: V3, at p: V3) -> Bool { globe == 0 || dot(axes(d).up, eye - p) > 0 }
+
+    /// Which way the eye is from the centre of the Earth, and how much of that a direction must have to be before the horizon.
+    var horizon: (toward: V3, least: Double) {
+        let e = eye + V3(0, 0, radius), far = max(length(of: e), radius)
+        return ((east * e.x + north * e.y + zenith * e.z) * (1 / far), radius / far)
     }
 
     /// Turns directions from the centre of the Earth into clip space, column by column.

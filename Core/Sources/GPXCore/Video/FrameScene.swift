@@ -230,10 +230,11 @@ struct FrameMaker: Sendable {
             // Flares up on arrival, then settles.
             let alpha = Float(shown * (0.30 * smooth(age / 0.5) + 0.32 * smooth(age / 0.35) * (1 - smooth((age - 0.35) / 1.1))))
             let color = SIMD4<Float>(SIMD3<Float>(s.fillColor.vector) * alpha, alpha)
-            let facing = c.points.map { v.facing($0.x + shift, $0.y) }
+            let spots = c.points.indices.map { v.local(c.points[$0].x + shift, c.points[$0].y, direction: c.directions[$0]) }
+            let facing = c.points.indices.map { v.facing(direction: c.directions[$0], at: spots[$0]) }
             guard facing.contains(true) else { continue }
-            let placed = c.points.map { p -> SIMD4<Float> in
-                var q = v.clip(v.local(p.x + shift, p.y))
+            let placed = spots.map { p -> SIMD4<Float> in
+                var q = v.clip(p)
                 // In front of any ground. Flat triangles dip below a round Earth and its mountains, which made holes.
                 q.z *= 0.01
                 return SIMD4<Float>(q)
@@ -264,33 +265,35 @@ struct FrameMaker: Sendable {
         let u = min(width, height) / 1080 * mix(0.62, 1, near)
         // As far as the haze lets one see, or half the ball.
         let reach = v.globe > 0.99 ? Geo.world / 2 : min(v.distance * 9, Geo.world * 0.6)
-        let color = SIMD3<Float>(s.borderColor.vector)
-        func draw(_ lines: [BorderLines.Line], _ wide: Double, _ alpha: Double) {
+        let color = SIMD3<Float>(s.borderColor.vector), horizon = v.horizon
+        func draw(_ group: BorderLines.Group, _ wide: Double, _ alpha: Double) {
             guard alpha > 0.02 else { return }
             var beads: [Bead] = []
             let step = mix(3.2, 1.6, v.globe) / v.pixels(at: .zero)
             // Fine lines far off would only blur together.
             let reach = wide < 3 && v.globe < 0.99 ? min(reach, v.distance * 3.5) : reach
-            for l in lines {
+            for l in borders.lines(group, step: step) {
                 for copy in [-1.0, 0, 1] {
                     let shift = (copy + (v.state.x / Geo.world).rounded(.down)) * Geo.world
                     guard l.box.minX + shift < v.state.x + reach, l.box.maxX + shift > v.state.x - reach,
                           l.box.minY < v.state.y + reach, l.box.maxY > v.state.y - reach else { continue }
                     // Too small to see from here.
                     if max(l.box.maxX - l.box.minX, l.box.maxY - l.box.minY) < step * 0.6 { continue }
-                    var last = l.points[0] + SIMD2(.infinity, 0)
+                    var starts = true
                     for (i, p) in l.points.enumerated() {
-                        if i > 0, i < l.points.count - 1, abs(p.x - last.x) < step, abs(p.y - last.y) < step { continue }
-                        beads.append(Bead(x: p.x + shift, y: p.y, lift: 0, color: color, starts: i == 0))
-                        last = p
+                        // What's well behind the horizon, or too far off, is most of the world.
+                        let hidden = v.globe > 0.99 ? dot(l.directions[i], horizon.toward) < horizon.least - 0.04 : abs(p.x + shift - v.state.x) > reach * 1.1 || abs(p.y - v.state.y) > reach * 1.1
+                        if hidden { starts = true; continue }
+                        beads.append(Bead(x: p.x + shift, y: p.y, lift: 0, color: color, starts: starts, direction: l.directions[i]))
+                        starts = false
                     }
                     if v.globe > 0.99 { break }
                 }
             }
             stroke(place(beads, v, 0, relief), v, wide * u, { $0 }, Float(alpha), &out)
         }
-        if s.borders == .states { draw(borders.states, 2.4, 0.60 * smooth(log2(Geo.world / 12 / v.state.width) + 0.7) * near) }
-        draw(borders.countries, 3.6, 0.88 * near)
+        if s.borders == .states { draw(.states, 2.4, 0.60 * smooth(log2(Geo.world / 12 / v.state.width) + 0.7) * near) }
+        draw(.countries, 3.6, 0.88 * near)
     }
 
     // MARK: The line
@@ -305,6 +308,8 @@ struct FrameMaker: Sendable {
         var x, y, lift: Double
         var color: SIMD3<Float>
         var starts = false
+        /// Seen from the centre of the Earth, if that's been worked out already.
+        var direction: V3?
     }
 
     private func line(_ v: CameraView, _ here: Storyboard.Place, _ metres: Double, _ z: Relief, _ out: inout [ColorVertex]) {
@@ -320,12 +325,14 @@ struct FrameMaker: Sendable {
             var out: [Bead] = []
             if var lead { lead.starts = true; out.append(lead) }
             var fresh = lead == nil
+            // Only worked out again when there's another last point: a recording can have a hundred thousand of them.
+            var step = 0.0, stepFor = -1
             for i in range {
                 let a = all[i]
                 if !s.joinGaps, board.route.legs[a.leg].isGap { fresh = true; continue }
                 if !fresh, let last = out.last, i != range.upperBound - 1, a.lift == 0 {
                     // Points closer than a pixel or two to the last one can't be seen.
-                    let step = 1.6 / v.pixels(at: v.local(last.x + shift, last.y))
+                    if stepFor != out.count { step = 1.6 / v.pixels(at: v.local(last.x + shift, last.y)); stepFor = out.count }
                     if abs(a.x - last.x) < step, abs(a.y - last.y) < step { continue }
                 }
                 out.append(Bead(x: a.x, y: a.y, lift: a.lift, color: a.color, starts: fresh))
@@ -383,7 +390,9 @@ struct FrameMaker: Sendable {
         }
         let h = relief.z.map { z in land.heights(fine.map { ($0.x + shift, $0.y) }, z: z) }
         return fine.indices.map { i in
-            Spot(p: v.local(fine[i].x + shift, fine[i].y, metres: (h?[i] ?? 0) * relief.rise + fine[i].lift), color: fine[i].color, starts: fine[i].starts)
+            let b = fine[i], metres = (h?[i] ?? 0) * relief.rise + b.lift
+            let p = b.direction.map { v.local(b.x + shift, b.y, direction: $0, metres: metres) } ?? v.local(b.x + shift, b.y, metres: metres)
+            return Spot(p: p, color: b.color, starts: b.starts)
         }
     }
 

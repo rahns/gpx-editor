@@ -1,4 +1,5 @@
 import AVFoundation
+import Metal
 import Photos
 import UIKit
 
@@ -57,7 +58,11 @@ enum VideoExporter {
                      progress: @escaping @MainActor @Sendable (Progress) -> Void) async throws -> [URL] {
         // Its own renderers: the preview has another size.
         let first = try FrameRenderer()
-        let brushes = (0..<min(max(ProcessInfo.processInfo.activeProcessorCount - 2, 2), 4)).map { Brush($0 == 0 ? first : FrameRenderer(like: first)) }
+        // While the graphics chip works on some, the processor prepares others. The largest frames are heavy on memory.
+        let cores = ProcessInfo.processInfo.activeProcessorCount
+        let brushes = (0..<min(max(cores, 3), source.settings.resolution > 1440 ? 4 : 6)).map { Brush($0 == 0 ? first : FrameRenderer(like: first)) }
+        let clock = Clock(), limit = Limit()
+        defer { lastSpeed = clock.summary }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Videos", isDirectory: true)
         // Earlier videos were saved or shared, or weren't wanted.
         try? FileManager.default.removeItem(at: folder)
@@ -71,6 +76,7 @@ enum VideoExporter {
         var urls: [URL] = []
         do {
             if source.settings.previewMap { try await loadSome(source, studio, pieces, total, progress) } else { try await loadMaps(source, studio, pieces, total, progress) }
+            clock.drawing()
             var before = 0
             for (i, piece) in pieces.enumerated() {
                 let title = pieces.count == 1 ? name : String(format: "%02d ", i + 1) + piece.title
@@ -81,10 +87,10 @@ enum VideoExporter {
                     attempt += 1
                     let trips = await MainActor.run { BackgroundWork.shared.trips }
                     do {
-                        try await write(piece, to: url, source, studio, brushes) { frame, waits in
-                            // Rarely enough not to slow it down on the screen; every frame where iOS watches for progress.
-                            let every = await BackgroundWork.shared.isAway ? 1 : 3
-                            if frame % every == 0 || waits {
+                        try await write(piece, to: url, source, studio, brushes, clock) { frame, waits in
+                            // A few times a second is plenty to look at, and enough for iOS to see that it gets somewhere. More
+                            // would only keep the main thread busy.
+                            if waits || limit.isTime {
                                 await progress(Progress(stage: .drawing, step: Double(sofar + frame) / Double(total), waits: waits))
                             }
                         }
@@ -111,12 +117,12 @@ enum VideoExporter {
     private static func loadSome(_ source: FrameSource, _ studio: Studio, _ pieces: [Piece], _ total: Int, _ progress: @escaping @MainActor @Sendable (Progress) -> Void) async throws {
         let fps = source.settings.fps, maker = source.maker, maps = studio.maps, before = MapCache.shared.added
         func key(_ id: TileID) -> MapPictures.Key { .init(look: source.look, id: id) }
-        var done = 0, seen: Set<TileID> = [], shown: [TileID] = [], rough: [TileID] = []
+        var done = 0, seen: Set<TileID> = [], shown: [TileID] = []
         for piece in pieces {
             let count = frames(piece, fps)
             for from in stride(from: 0, to: count, by: fps) {
                 try Task.checkCancellation()
-                let times = stride(from: from, to: min(from + fps, count), by: max(fps / 6, 1)).map { time($0, piece, maker, fps) }
+                let times = stride(from: from, to: min(from + fps, count), by: max(fps / 30, 1)).map { time($0, piece, maker, fps) }
                 await studio.lands.loadWhatThereIs(times.reduce(into: Set<TileID>()) { $0.formUnion(maker.landNeeded(at: $1)) })
                 for t in times { for id in maker.tilesNeeded(at: t) where seen.insert(id).inserted { shown.append(id) } }
                 done += min(fps, count - from)
@@ -124,12 +130,10 @@ enum VideoExporter {
                 await progress(Progress(step: 0.1 * Double(done) / Double(total)))
             }
         }
-        // As in the preview, a rough picture stands in for anything that comes up in between.
-        for id in shown {
-            let r = id.ancestor(max(id.z - 3, TilePicker.minZoom))
-            if seen.insert(r).inserted { rough.append(r) }
-        }
-        let missing = (rough + shown).map(key).filter { !maps.isStored($0) }
+        // As in the preview, a rougher picture stands in where the sharp one was never loaded. So a video that was watched in the
+        // preview starts right away; only what has nothing of the kind is fetched.
+        func hasStandIn(_ id: TileID) -> Bool { maps.nearest(key(id)).map { id.z - $0.id.z <= 2 } ?? false }
+        let missing = shown.filter { !hasStandIn($0) }.map(key)
         var got = 0, troubles = 0
         while got < missing.count, troubles < 3, await !MainActor.run(body: { Connection.shared.cannotLoad }) {
             try Task.checkCancellation()
@@ -245,7 +249,7 @@ enum VideoExporter {
         }
     }
 
-    private static func write(_ piece: Piece, to url: URL, _ source: FrameSource, _ studio: Studio, _ brushes: [Brush],
+    private static func write(_ piece: Piece, to url: URL, _ source: FrameSource, _ studio: Studio, _ brushes: [Brush], _ clock: Clock,
                               _ step: @escaping @Sendable (Int, Bool) async -> Void) async throws {
         let s = source.settings, width = Int(source.maker.width), height = Int(source.maker.height)
         // The older format stops at 4096 pixels.
@@ -273,7 +277,7 @@ enum VideoExporter {
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey as String: width,
             kCVPixelBufferHeightKey as String: height,
-        ])
+        ].merging(FrameRenderer.bufferKind) { a, _ in a })
         guard writer.canAdd(input) else { throw Trouble.writer(nil) }
         writer.add(input)
         guard writer.startWriting() else { throw Trouble.writer(writer.error?.localizedDescription) }
@@ -293,7 +297,7 @@ enum VideoExporter {
                     buffers[i] = canvas
                     next += 1
                     group.addTask {
-                        try await paint(i, piece, source, studio, brush, canvas, step)
+                        try await paint(i, piece, source, studio, brush, canvas, clock, step)
                         return i
                     }
                 }
@@ -301,15 +305,18 @@ enum VideoExporter {
                 while let i = try await group.next() {
                     ready.insert(i)
                     while ready.remove(written) != nil, let canvas = buffers.removeValue(forKey: written) {
+                        let began = Clock.now
                         while !input.isReadyForMoreMediaData {
                             guard writer.status == .writing else { throw Trouble.writer(writer.error?.localizedDescription) }
-                            try await Task.sleep(for: .milliseconds(4))
+                            try await Task.sleep(for: .milliseconds(2))
                         }
+                        clock.add(.encoder, since: began)
                         guard adaptor.append(canvas.buffer, withPresentationTime: CMTime(value: CMTimeValue(written), timescale: CMTimeScale(fps))) else {
                             throw Trouble.writer(writer.error?.localizedDescription)
                         }
                         written += 1
-                        await step(written, !BackgroundWork.shared.mayWork)
+                        clock.frame()
+                        await step(written, !BackgroundWork.now.mayWork)
                         try start()
                     }
                 }
@@ -324,6 +331,52 @@ enum VideoExporter {
         guard writer.status == .completed else { throw Trouble.writer(writer.error?.localizedDescription) }
     }
 
+    /// Lets something through a few times a second.
+    private final class Limit: @unchecked Sendable {
+        private let lock = NSLock()
+        private var last = 0.0
+
+        var isTime: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard Clock.now - last > 0.2 else { return false }
+            last = Clock.now
+            return true
+        }
+    }
+
+    /// How long the last video took, and what for.
+    nonisolated(unsafe) private(set) static var lastSpeed = ""
+
+    private final class Clock: @unchecked Sendable {
+        enum Part: String, CaseIterable { case layout, map, graphics, encoder }
+        private let lock = NSLock()
+        private let began = Clock.now
+        private var drawingSince: Double?
+        private var frames = 0
+        private var spent: [Part: Double] = [:]
+
+        static var now: Double { ProcessInfo.processInfo.systemUptime }
+
+        func drawing() { drawingSince = Self.now }
+        func frame() { lock.lock(); frames += 1; lock.unlock() }
+        func add(_ p: Part, since: Double) {
+            let t = Self.now - since
+            lock.lock()
+            spent[p, default: 0] += t
+            lock.unlock()
+        }
+
+        var summary: String {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let drawingSince, frames > 0 else { return "" }
+            let time = max(Self.now - drawingSince, 0.001)
+            let parts = Part.allCases.map { "\($0.rawValue) \(String(format: "%.1f", (spent[$0] ?? 0) / Double(frames) * 1000))" }.joined(separator: ", ")
+            return "Map ready in \(Int((drawingSince - began).rounded())) s. \(frames) frames drawn in \(Int(time.rounded())) s, \(Int((Double(frames) / time).rounded())) a second.\nMilliseconds per frame: \(parts)."
+        }
+    }
+
     private struct Canvas: @unchecked Sendable { let buffer: CVPixelBuffer }
 
     /// What one frame at a time is drawn with.
@@ -333,7 +386,7 @@ enum VideoExporter {
         init(_ r: FrameRenderer) { renderer = r }
     }
 
-    private static func paint(_ i: Int, _ piece: Piece, _ source: FrameSource, _ studio: Studio, _ brush: Brush, _ canvas: Canvas,
+    private static func paint(_ i: Int, _ piece: Piece, _ source: FrameSource, _ studio: Studio, _ brush: Brush, _ canvas: Canvas, _ clock: Clock,
                               _ step: @escaping @Sendable (Int, Bool) async -> Void) async throws {
         let s = source.settings, land = studio.lands.land, maps = studio.maps, maker = source.maker, look = source.look, buffer = canvas.buffer
         let t = time(i, piece, maker, s.fps), rough = s.previewMap
@@ -352,27 +405,39 @@ enum VideoExporter {
             await MainActor.run { maps.wish(for: BackgroundWork.shared.isAway ? [] : wishes) }
             Task { await studio.lands.loadWhatThereIs(hills) }
         }
+        var began = Clock.now
         if rough { await studio.lands.loadWhatThereIs(maker.landNeeded(at: t)) } else { try await hills(maker.landNeeded(at: t), studio) { await step(i, $0) } }
+        clock.add(.map, since: began)
+        began = Clock.now
         let scene = maker.scene(at: t), tiles = scene.tiles.map(\.pick.id)
+        clock.add(.layout, since: began)
 
         var refused = 0, lost = 0
         while true {
             try Task.checkCancellation()
             // The graphics chip while the app is on the screen, the processor when it isn't.
-            let (away, mayWork) = await MainActor.run { (BackgroundWork.shared.isAway, BackgroundWork.shared.mayWork) }
+            let (away, mayWork) = BackgroundWork.now
+            began = Clock.now
             if !away, refused < 2 {
                 brush.soft = nil
                 let keys = pictures(tiles), needed = Set(keys).count
-                do { try await maps.load(keys, patient: !rough) } catch let error as MapPictures.Trouble {
-                    // A picture that was there turned out to be damaged: the next best one, then.
-                    lost += 1
-                    guard rough, lost < 4 else { throw error }
-                    continue
-                }
                 // All in hand before drawing: they're let go of the moment the app is left.
-                let ready = Dictionary(keys.compactMap { k in maps.picture(k).map { (k.id, $0) } }) { a, _ in a }
+                func inHand() -> [TileID: MTLTexture] { Dictionary(keys.compactMap { k in maps.picture(k).map { (k.id, $0) } }) { a, _ in a } }
+                var ready = inHand()
+                if ready.count < needed {
+                    do { try await maps.load(keys, patient: !rough) } catch let error as MapPictures.Trouble {
+                        // A picture that was there turned out to be damaged: the next best one, then.
+                        lost += 1
+                        guard rough, lost < 4 else { throw error }
+                        continue
+                    }
+                    ready = inHand()
+                }
+                clock.add(.map, since: began)
                 guard ready.count == needed else { continue }
-                if (try? autoreleasepool { try brush.renderer.draw(scene, land: land, font: s.font, sticker: source.sticker?.texture, into: buffer) { ready[$0] } }) != nil { return }
+                began = Clock.now
+                let there = ready
+                if (try? await brush.renderer.drawAsync(scene, land: land, font: s.font, sticker: source.sticker?.texture, into: buffer) { there[$0] }) != nil { clock.add(.graphics, since: began); return }
                 refused += 1
             } else if mayWork {
                 var ready: [TileID: PictureData] = [:], whole = true
@@ -389,6 +454,7 @@ enum VideoExporter {
                     let painter = brush.soft ?? SoftRenderer(width: Int(maker.width), height: Int(maker.height))
                     brush.soft = painter
                     try autoreleasepool { try FrameRenderer.draw(scene, with: painter, land: land, font: s.font, sticker: source.sticker?.picture, into: buffer) { ready[$0] } }
+                    clock.add(.graphics, since: began)
                     return
                 }
                 // iOS cleared some of the map away: it has to be fetched again, on the screen.

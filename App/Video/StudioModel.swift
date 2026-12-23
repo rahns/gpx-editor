@@ -385,6 +385,7 @@ final class StudioModel: ObservableObject {
     func freeMemory() {
         studio?.maps.trim(to: 30)
         studio?.maps.forgetPlainPictures()
+        studio?.renderer.forget()
     }
 
     // MARK: The person's own image

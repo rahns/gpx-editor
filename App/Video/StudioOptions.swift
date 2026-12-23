@@ -425,6 +425,8 @@ struct StudioOptions: View {
         }
         if s.pins != .distance {
             Section {
+                Label("Tap a name to change it in the video.", systemImage: "character.cursor.ibeam")
+                    .font(.subheadline).foregroundStyle(.secondary)
                 ForEach(namable, id: \.self) { i in
                     let p = route.points[i]
                     HStack(spacing: 8) {
@@ -438,8 +440,8 @@ struct StudioOptions: View {
                         .labelsHidden().fixedSize()
                     }
                 }
-            } header: { Text("Each Point") } footer: {
-                Text("Tap a name to change it in the video. Leave it empty to get the file's own name back."
+            } header: { Text("Point Names and Markers") } footer: {
+                Text("The arrow, or leaving a name empty, brings back the one from the file."
                     + (namable.count < route.points.count ? " This route has \(VideoText.count(route.points.count)) points, so only those with a name and the two ends are listed. Name others in the GPX Editor." : ""))
             }
         }
@@ -551,15 +553,30 @@ private struct PointNameField: View {
         _text = State(initialValue: point.name ?? "")
     }
 
+    private var renamed: Bool { studio.choices.names[point.id] != nil }
+
     var body: some View {
-        TextField(placeholder, text: $text)
-            .focused($focused)
-            .submitLabel(.done)
-            .onSubmit(finish)
-            .onChange(of: focused) { _, now in if !now { finish() } }
-            .onDisappear(perform: finish)
-            // Undone, or changed in the other tab.
-            .onChange(of: point.name) { _, new in if !focused { text = new ?? "" } }
+        HStack(spacing: 6) {
+            TextField(placeholder, text: $text)
+                .focused($focused)
+                .submitLabel(.done)
+                .onSubmit(finish)
+                .onChange(of: focused) { _, now in if !now { finish() } }
+                .onDisappear(perform: finish)
+                // Undone, or changed in the other tab.
+                .onChange(of: point.name) { _, new in if !focused { text = new ?? "" } }
+            Button {
+                if renamed, !focused { studio.rename(point, "") } else { focused = true }
+            } label: {
+                Image(systemName: renamed && !focused ? "arrow.uturn.backward" : "pencil")
+                    .font(.system(size: 14, weight: .semibold)).frame(width: 30, height: 34).contentShape(.rect)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(renamed && !focused ? "Use the File's Name" : "Edit Name")
+        }
+        .padding(.leading, 10)
+        .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 9))
+        .overlay { if focused { RoundedRectangle(cornerRadius: 9).strokeBorder(Color.accentColor, lineWidth: 1.5) } }
     }
 
     private func finish() {
@@ -580,7 +597,7 @@ struct MapDetailSection: View {
                 Text("Full Quality").tag(false)
             }
         } footer: {
-            Text(studio.settings.previewMap ? "Uses the maps the preview uses. Works offline with what's on the phone already; online, it first gets what's missing."
+            Text(studio.settings.previewMap ? "Uses the maps the preview has loaded, so it starts right away once you've played the preview through. Works offline too."
                 : "Fetches every bit of map before it starts, sharper above 1080p. Needs a connection unless all of it is on the phone.")
         }
     }

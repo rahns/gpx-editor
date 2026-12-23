@@ -24,8 +24,8 @@ file is never changed.
 
 A live preview shows every change, including edits made to the points, and can fill the screen. Every change can be undone.
 
-**Map detail:** by default a video uses the maps the preview uses. That works offline with whatever is on the phone; online, what's
-missing is loaded first. Full Quality fetches every bit of map before it starts, and is sharper above 1080p.
+**Map detail:** by default a video uses the maps the preview uses. That works offline with whatever is on the phone, and starts
+right away once the preview has been played through; online, places without any map yet are loaded first. Full Quality fetches every bit of map before it starts, and is sharper above 1080p.
 
 **Making the video in the background:** the map loads first, with the app open, because iOS only gives out map pictures while
 an app is on the screen. After that other apps can be used. On iOS 26 the video carries on until it's done, with its progress in

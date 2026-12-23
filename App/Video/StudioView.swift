@@ -404,6 +404,7 @@ struct MakeVideoView: View {
             }
             .font(.subheadline).padding(.top, 4)
             if let problem { Text(problem).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center) }
+            Text(VideoExporter.lastSpeed).font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center).textSelection(.enabled)
         }
         .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -162,9 +162,44 @@ struct BorderLines: Sendable {
     struct Line: Sendable {
         let box: Box
         let points: [SIMD2<Double>]
+        /// The same, as seen from the centre of the Earth. Only for lines from `lines(_:step:)`.
+        var directions: [V3] = []
     }
-    let countries: [Line]
-    let states: [Line]
+    enum Group { case countries, states }
+
+    private let countries: [Line]
+    private let states: [Line]
+
+    /// Rougher copies for seeing them from further off, made when they're first needed.
+    private final class Copies: @unchecked Sendable {
+        let lock = NSLock()
+        var made: [Group: [Int: [Line]]] = [:]
+    }
+    private let copies = Copies()
+
+    var isEmpty: Bool { countries.isEmpty }
+
+    /// The lines without points closer together than about `step`: between half of it and all of it.
+    func lines(_ g: Group, step: Double) -> [Line] {
+        let level = Int(log2(max(step, 1)).rounded(.down)), near = pow(2, Double(level))
+        copies.lock.lock()
+        defer { copies.lock.unlock() }
+        if let l = copies.made[g]?[level] { return l }
+        let out = (g == .countries ? countries : states).compactMap { l -> Line? in
+            // Too small to see from there.
+            if l.points.isEmpty || max(l.box.maxX - l.box.minX, l.box.maxY - l.box.minY) < near * 0.6 { return nil }
+            var points: [SIMD2<Double>] = []
+            for (i, p) in l.points.enumerated() {
+                if i > 0, i < l.points.count - 1, let last = points.last, abs(p.x - last.x) < near, abs(p.y - last.y) < near { continue }
+                points.append(p)
+            }
+            return Line(box: l.box, points: points, directions: points.map { CameraView.direction($0.x, $0.y) })
+        }
+        // The camera doesn't stay at one height; a few levels are plenty.
+        if copies.made[g, default: [:]].count > 5 { copies.made[g] = [:] }
+        copies.made[g, default: [:]][level] = out
+        return out
+    }
 
     static let none = BorderLines(countries: [], states: [])
 

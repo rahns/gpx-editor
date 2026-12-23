@@ -66,6 +66,11 @@ final class FrameRenderer {
         constexpr sampler smooth_sampler(filter::linear, mip_filter::linear, address::clamp_to_edge, max_anisotropy(8));
         return picture.sample(smooth_sampler, in.place);
     }
+
+    fragment float4 spriteFragment(StickerOut in [[stage_in]], texture2d<float> picture [[texture(0)]], constant float &strength [[buffer(0)]]) {
+        constexpr sampler smooth_sampler(filter::linear, address::clamp_to_edge);
+        return picture.sample(smooth_sampler, in.place) * strength;
+    }
     """
 
     /// The same layout as `TileInfo` in the code above.
@@ -78,26 +83,36 @@ final class FrameRenderer {
         var fog: SIMD4<Float>
     }
 
-    private struct Shape {
-        let sources: [TileID?]
-        let corners: MTLBuffer
+    /// The shapes of the land. Shared by everything that draws the same video at once, so each is only made once.
+    private final class Hills: @unchecked Sendable {
+        struct Shape {
+            let sources: [TileID?]
+            let corners: MTLBuffer
+        }
+        let lock = NSLock()
+        var made: [TileID: Shape] = [:]
+        var indices: MTLBuffer?
+        var count = 0
     }
+
+    /// What a pixel buffer needs so that it can be drawn into directly.
+    static let bufferKind: [String: Any] = [kCVPixelBufferMetalCompatibilityKey as String: true, kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()]
 
     let device: MTLDevice
     private let queue: MTLCommandQueue
     private let colorPipeline: MTLRenderPipelineState
     private let tilePipeline: MTLRenderPipelineState
     private let stickerPipeline: MTLRenderPipelineState
+    private let spritePipeline: MTLRenderPipelineState
     private let ignoreDepth: MTLDepthStencilState
     private let readDepth: MTLDepthStencilState
     private let writeDepth: MTLDepthStencilState
     private let flatCorners: MTLBuffer
     private let flatIndices: MTLBuffer
-    private var hillIndices: MTLBuffer?
-    private var hillCount = 0
-    private var roundIndices: MTLBuffer?
-    private var roundCount = 0
-    private var hills: [TileID: Shape] = [:]
+    private let hills: Hills
+    private let rounds: Hills
+    private let sprites: OverlaySprites
+    private var surfaces: CVMetalTextureCache?
     private let plain: MTLTexture
     private var smoothColor: MTLTexture?
     private var smoothDepth: MTLTexture?
@@ -129,6 +144,11 @@ final class FrameRenderer {
         colorPipeline = try pipeline("colorVertex", "colorFragment", blends: true)
         tilePipeline = try pipeline("tileVertex", "tileFragment", blends: false)
         stickerPipeline = try pipeline("stickerVertex", "stickerFragment", blends: true)
+        spritePipeline = try pipeline("stickerVertex", "spriteFragment", blends: true)
+        hills = Hills()
+        rounds = Hills()
+        sprites = OverlaySprites(device)
+        CVMetalTextureCacheCreate(nil, nil, device, nil, &surfaces)
 
         func depth(_ compare: MTLCompareFunction, write: Bool) throws -> MTLDepthStencilState {
             let d = MTLDepthStencilDescriptor()
@@ -162,19 +182,67 @@ final class FrameRenderer {
         colorPipeline = other.colorPipeline
         tilePipeline = other.tilePipeline
         stickerPipeline = other.stickerPipeline
+        spritePipeline = other.spritePipeline
+        hills = other.hills
+        rounds = other.rounds
+        sprites = other.sprites
         ignoreDepth = other.ignoreDepth
         readDepth = other.readDepth
         writeDepth = other.writeDepth
         flatCorners = other.flatCorners
         flatIndices = other.flatIndices
         plain = other.plain
+        CVMetalTextureCacheCreate(nil, nil, other.device, nil, &surfaces)
     }
 
     /// Draws into `buffer` (32-bit BGRA). `picture` gives a tile's texture.
     func draw(_ scene: FrameScene, land: TerrainMap, font: VideoSettings.Font, sticker: MTLTexture?, into buffer: CVPixelBuffer, picture: (TileID) -> MTLTexture?) throws {
+        let work = try encode(scene, land, font, sticker, buffer, picture)
+        work.commands.commit()
+        work.commands.waitUntilCompleted()
+        try finish(work, buffer)
+    }
+
+    /// The same, leaving the processor to others while the graphics chip is at it.
+    func drawAsync(_ scene: FrameScene, land: TerrainMap, font: VideoSettings.Font, sticker: MTLTexture?, into buffer: CVPixelBuffer, picture: (TileID) -> MTLTexture?) async throws {
+        let work = try autoreleasepool { try encode(scene, land, font, sticker, buffer, picture) }
+        await withCheckedContinuation { (go: CheckedContinuation<Void, Never>) in
+            work.commands.addCompletedHandler { _ in go.resume() }
+            work.commands.commit()
+        }
+        try finish(work, buffer)
+    }
+
+    private struct Work: @unchecked Sendable {
+        let commands: MTLCommandBuffer
+        /// The buffer's own memory as a texture, to be kept until the drawing is done. Without it, the picture is copied over.
+        let surface: CVMetalTexture?
+    }
+
+    private func finish(_ work: Work, _ buffer: CVPixelBuffer) throws {
+        guard work.commands.status == .completed else { throw Trouble.failed }
+        guard work.surface == nil else { return }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let result, let base = CVPixelBufferGetBaseAddress(buffer) else { throw Trouble.failed }
+        result.getBytes(base, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), from: MTLRegionMake2D(0, 0, result.width, result.height), mipmapLevel: 0)
+    }
+
+    private func surface(_ buffer: CVPixelBuffer, _ width: Int, _ height: Int) -> (CVMetalTexture, MTLTexture)? {
+        guard let surfaces, CVPixelBufferGetIOSurface(buffer) != nil else { return nil }
+        let use = [kCVMetalTextureUsage as String: NSNumber(value: MTLTextureUsage.renderTarget.rawValue)] as CFDictionary
+        var made: CVMetalTexture?
+        CVMetalTextureCacheCreateTextureFromImage(nil, surfaces, buffer, use, .bgra8Unorm, width, height, 0, &made)
+        guard let made, let texture = CVMetalTextureGetTexture(made), texture.usage.contains(.renderTarget) else { return nil }
+        return (made, texture)
+    }
+
+    private func encode(_ scene: FrameScene, _ land: TerrainMap, _ font: VideoSettings.Font, _ sticker: MTLTexture?, _ buffer: CVPixelBuffer, _ picture: (TileID) -> MTLTexture?) throws -> Work {
         let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
         try prepare(width, height)
-        guard let result, let smoothColor, let smoothDepth, let commands = queue.makeCommandBuffer() else { throw Trouble.failed }
+        let surface = surface(buffer, width, height)
+        if surface == nil, result == nil { result = try Self.target(device, width, height) }
+        guard let result = surface?.1 ?? result, let smoothColor, let smoothDepth, let commands = queue.makeCommandBuffer() else { throw Trouble.failed }
 
         let pass = MTLRenderPassDescriptor()
         let color = pass.colorAttachments[0]!
@@ -205,12 +273,12 @@ final class FrameRenderer {
             encoder.setVertexBytes(&info, length: MemoryLayout<TileInfo>.stride, index: 1)
             encoder.setFragmentBytes(&info, length: MemoryLayout<TileInfo>.stride, index: 1)
             encoder.setFragmentTexture(texture, index: 0)
-            if scene.relief > 0, tile.pick.id.z >= TerrainMap.minZoom + 2, let shape = hill(tile.pick.id, land), let hillIndices {
+            if scene.relief > 0, tile.pick.id.z >= TerrainMap.minZoom + 2, let (shape, indices, count) = hill(tile.pick.id, land) {
                 encoder.setVertexBuffer(shape, offset: 0, index: 0)
-                encoder.drawIndexedPrimitives(type: .triangle, indexCount: hillCount, indexType: .uint16, indexBuffer: hillIndices, indexBufferOffset: 0)
-            } else if scene.isRound, let shape = hill(tile.pick.id, nil), let roundIndices {
+                encoder.drawIndexedPrimitives(type: .triangle, indexCount: count, indexType: .uint16, indexBuffer: indices, indexBufferOffset: 0)
+            } else if scene.isRound, let (shape, indices, count) = hill(tile.pick.id, nil) {
                 encoder.setVertexBuffer(shape, offset: 0, index: 0)
-                encoder.drawIndexedPrimitives(type: .triangle, indexCount: roundCount, indexType: .uint16, indexBuffer: roundIndices, indexBufferOffset: 0)
+                encoder.drawIndexedPrimitives(type: .triangle, indexCount: count, indexType: .uint16, indexBuffer: indices, indexBufferOffset: 0)
             } else {
                 encoder.setVertexBuffer(flatCorners, offset: 0, index: 0)
                 encoder.drawIndexedPrimitives(type: .triangle, indexCount: 6, indexType: .uint16, indexBuffer: flatIndices, indexBufferOffset: 0)
@@ -229,17 +297,47 @@ final class FrameRenderer {
             encoder.setFragmentTexture(sticker, index: 0)
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
+        overlay(scene.overlay, font, Double(width), Double(height), encoder)
         encoder.endEncoding()
-        commands.commit()
-        commands.waitUntilCompleted()
-        guard commands.status == .completed else { throw Trouble.failed }
+        return Work(commands: commands, surface: surface?.0)
+    }
 
-        CVPixelBufferLockBaseAddress(buffer, [])
-        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
-        guard let base = CVPixelBufferGetBaseAddress(buffer) else { throw Trouble.failed }
-        let row = CVPixelBufferGetBytesPerRow(buffer)
-        result.getBytes(base, bytesPerRow: row, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
-        try Self.overlay(scene, font, base, width, height, row)
+    private func overlay(_ items: [OverlayItem], _ font: VideoSettings.Font, _ width: Double, _ height: Double, _ encoder: MTLRenderCommandEncoder) {
+        encoder.setDepthStencilState(ignoreDepth)
+        /// `left` and `top` from the place itself, in pixels of the sprite; `size` is how large it's wanted.
+        func show(_ sprite: OverlaySprites.Sprite, _ x: Double, _ y: Double, left: Double, size: Double, alpha: Double, turn: Double = 0, mirrored: Bool = false) {
+            let k = size / sprite.size, c = cos(turn), s = sin(turn), flip = mirrored ? -1.0 : 1
+            var corners: [SIMD4<Float>] = []
+            for i in 0..<4 {
+                let a = (left + (i & 1 == 1 ? sprite.width : 0)) * k * flip, b = (i >> 1 == 1 ? 0.5 : -0.5) * sprite.height * k
+                let px = x + a * c - b * s, py = y + a * s + b * c
+                corners.append(SIMD4(Float(px / width * 2 - 1), Float(1 - py / height * 2), 0, 1))
+            }
+            var strength = Float(clamp(alpha, 0, 1))
+            encoder.setRenderPipelineState(spritePipeline)
+            corners.withUnsafeBytes { encoder.setVertexBytes($0.baseAddress!, length: $0.count, index: 0) }
+            encoder.setFragmentBytes(&strength, length: MemoryLayout<Float>.stride, index: 0)
+            encoder.setFragmentTexture(sprite.texture, index: 0)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
+        for step in OverlayMesh.build(items, width: width, height: height) {
+            switch step {
+            case .shapes(let corners):
+                encoder.setRenderPipelineState(colorPipeline)
+                paint(corners, encoder)
+            case .text(let t):
+                guard let sprite = sprites.text(t, font) else { continue }
+                let left = switch t.align {
+                case .left: -sprite.pad
+                case .centre: -sprite.pad - sprite.text / 2
+                case .right: -sprite.pad - sprite.text
+                }
+                show(sprite, t.x, t.y, left: left, size: t.size, alpha: t.ink.alpha, turn: t.turn, mirrored: t.mirrored)
+            case .logo(let x, let y, let high, let ink, let shadow):
+                guard let sprite = sprites.logo(height: high, ink: ink, shadow: shadow) else { continue }
+                show(sprite, x, y, left: -sprite.pad, size: high, alpha: ink.alpha)
+            }
+        }
     }
 
     /// The same picture without the graphics chip, which apps may only use while they're on the screen.
@@ -260,7 +358,15 @@ final class FrameRenderer {
         OverlayPainter.paint(scene.overlay, font: font, in: context, width: CGFloat(width), height: CGFloat(height))
     }
 
-    func forgetHills() { hills = [:] }
+    /// When memory runs short.
+    func forget() {
+        sprites.forget()
+        for h in [hills, rounds] {
+            h.lock.lock()
+            h.made = [:]
+            h.lock.unlock()
+        }
+    }
 
     private func paint(_ corners: [ColorVertex], _ encoder: MTLRenderCommandEncoder) {
         guard !corners.isEmpty,
@@ -284,43 +390,50 @@ final class FrameRenderer {
     }
 
     /// The tile's shape: with hills, or level (for the ball) without `land`.
-    private func hill(_ id: TileID, _ land: TerrainMap?) -> MTLBuffer? {
-        let sources = land?.sources(of: id) ?? []
-        if let h = hills[id], h.sources == sources { return h.corners }
-        if hills.count > 300 { hills = [:] }
-        let mesh = land.map { TileMesh(id, $0) } ?? TileMesh(round: id)
-        if land == nil {
-            if roundIndices == nil {
-                roundIndices = device.makeBuffer(bytes: mesh.triangles, length: mesh.triangles.count * 2, options: .storageModeShared)
-                roundCount = mesh.triangles.count
-            }
-        } else if hillIndices == nil {
-            hillIndices = device.makeBuffer(bytes: mesh.triangles, length: mesh.triangles.count * 2, options: .storageModeShared)
-            hillCount = mesh.triangles.count
+    private func hill(_ id: TileID, _ land: TerrainMap?) -> (MTLBuffer, MTLBuffer, Int)? {
+        let store = land == nil ? rounds : hills, sources = land?.sources(of: id) ?? []
+        store.lock.lock()
+        if let h = store.made[id], h.sources == sources, let i = store.indices {
+            defer { store.lock.unlock() }
+            return (h.corners, i, store.count)
         }
+        store.lock.unlock()
+        let mesh = land.map { TileMesh(id, $0) } ?? TileMesh(round: id)
         guard let corners = device.makeBuffer(bytes: mesh.corners, length: mesh.corners.count * MemoryLayout<TileMesh.Corner>.stride, options: .storageModeShared) else { return nil }
-        hills[id] = Shape(sources: sources, corners: corners)
-        return corners
+        store.lock.lock()
+        defer { store.lock.unlock() }
+        if store.indices == nil {
+            store.indices = device.makeBuffer(bytes: mesh.triangles, length: mesh.triangles.count * 2, options: .storageModeShared)
+            store.count = mesh.triangles.count
+        }
+        guard let indices = store.indices else { return nil }
+        if store.made.count > 300 { store.made = [:] }
+        store.made[id] = .init(sources: sources, corners: corners)
+        return (corners, indices, store.count)
     }
 
     private func prepare(_ width: Int, _ height: Int) throws {
-        if let result, result.width == width, result.height == height { return }
-        func texture(_ format: MTLPixelFormat, smooth: Bool) throws -> MTLTexture {
+        if let smoothColor, smoothColor.width == width, smoothColor.height == height { return }
+        func texture(_ format: MTLPixelFormat) throws -> MTLTexture {
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height, mipmapped: false)
             d.usage = .renderTarget
-            if smooth {
-                d.textureType = .type2DMultisample
-                d.sampleCount = 4
-                // Lives only while the picture is drawn, inside the graphics chip.
-                d.storageMode = .memoryless
-            } else {
-                d.storageMode = .shared
-            }
+            d.textureType = .type2DMultisample
+            d.sampleCount = 4
+            // Lives only while the picture is drawn, inside the graphics chip.
+            d.storageMode = .memoryless
             guard let t = device.makeTexture(descriptor: d) else { throw Trouble.failed }
             return t
         }
-        smoothColor = try texture(.bgra8Unorm, smooth: true)
-        smoothDepth = try texture(.depth32Float, smooth: true)
-        result = try texture(.bgra8Unorm, smooth: false)
+        result = nil
+        smoothColor = try texture(.bgra8Unorm)
+        smoothDepth = try texture(.depth32Float)
+    }
+
+    private static func target(_ device: MTLDevice, _ width: Int, _ height: Int) throws -> MTLTexture {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+        d.usage = .renderTarget
+        d.storageMode = .shared
+        guard let t = device.makeTexture(descriptor: d) else { throw Trouble.failed }
+        return t
     }
 }

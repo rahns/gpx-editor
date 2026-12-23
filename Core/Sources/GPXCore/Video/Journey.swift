@@ -8,6 +8,8 @@ struct CountryMap: Sendable {
         let code: String
         let continent: String
         let points: [SIMD2<Double>]
+        /// The same, as seen from the centre of the Earth.
+        let directions: [V3]
         /// Three at a time, into `points`.
         let corners: [UInt32]
         let box: Box
@@ -80,7 +82,7 @@ struct CountryMap: Sendable {
                 guard points.indices.contains(k) else { return nil }
                 corners.append(UInt32(k))
             }
-            out.append(Country(name: name, code: code, continent: continent, points: points, corners: corners, box: box))
+            out.append(Country(name: name, code: code, continent: continent, points: points, directions: points.map { CameraView.direction($0.x, $0.y) }, corners: corners, box: box))
         }
         countries = out
     }

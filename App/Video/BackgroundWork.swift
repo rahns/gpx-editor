@@ -11,11 +11,30 @@ final class BackgroundWork {
     static let shared = BackgroundWork()
 
     /// The app isn't on the screen, so there's no graphics chip and no map service.
-    private(set) var isAway = false
+    private(set) var isAway = false { didSet { note() } }
     /// How often the app was left.
     private(set) var trips = 0
     /// Called when that changes.
     var changed: ((Bool) -> Void)?
+
+    /// The same for those drawing the frames, who can't wait for the main thread every time.
+    private final class Known: @unchecked Sendable {
+        let lock = NSLock()
+        var away = false, mayWork = true
+    }
+    nonisolated private static let known = Known()
+    nonisolated static var now: (away: Bool, mayWork: Bool) {
+        known.lock.lock()
+        defer { known.lock.unlock() }
+        return (known.away, known.mayWork)
+    }
+
+    private func note() {
+        Self.known.lock.lock()
+        Self.known.away = isAway
+        Self.known.mayWork = mayWork
+        Self.known.lock.unlock()
+    }
 
     private var title = ""
     private var state = ReelAttributes.ContentState(part: 0, status: "")
@@ -23,8 +42,8 @@ final class BackgroundWork {
     /// Fine enough that every frame counts: iOS ends tasks that don't seem to get anywhere.
     private static let units = 1_000_000.0
     private var active = false
-    private var systemTask: BGTask?
-    private var short = UIBackgroundTaskIdentifier.invalid
+    private var systemTask: BGTask? { didSet { note() } }
+    private var short = UIBackgroundTaskIdentifier.invalid { didSet { note() } }
     private var activity: Activity<ReelAttributes>?
     private var lastShown = Date.distantPast
     private var backup: Task<Void, Never>?

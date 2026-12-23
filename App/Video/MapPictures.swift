@@ -350,7 +350,11 @@ final class LandLoader: @unchecked Sendable {
     }
 
     /// Loads what can be had, and does without the rest: the land is flatter or rougher there.
-    @MainActor func loadWhatThereIs(_ ids: Set<TileID>) async {
+    func loadWhatThereIs(_ ids: Set<TileID>) async {
+        if !ids.allSatisfy(land.has) { await fetchWhatThereIs(ids) }
+    }
+
+    @MainActor private func fetchWhatThereIs(_ ids: Set<TileID>) async {
         let now = Date()
         let wanted = ids.filter { id in !land.has(id) && missed[id].map { now.timeIntervalSince($0) > 60 } ?? true }.map { ($0, task($0)) }
         for (id, t) in wanted {

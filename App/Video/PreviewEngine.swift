@@ -199,7 +199,7 @@ final class PreviewEngine {
         do {
             let width = Int(maker.width), height = Int(maker.height)
             var buffer: CVPixelBuffer?
-            CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &buffer)
+            CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, FrameRenderer.bufferKind as CFDictionary, &buffer)
             guard let buffer else { throw FrameRenderer.Trouble.failed }
             try studio.renderer.draw(scene, land: land, font: source.settings.font, sticker: source.sticker?.texture, into: buffer) {
                 studio.maps.picture(.init(look: look, id: $0))
