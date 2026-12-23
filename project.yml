@@ -9,7 +9,7 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "0.2.0"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "1"
@@ -25,7 +25,8 @@ targets:
     info:
       path: build/Info.plist
       properties:
-        CFBundleDisplayName: GPX Editor
+        CFBundleDisplayName: GPX to Reel
+        NSPhotoLibraryAddUsageDescription: Saves the videos you make to your photo library.
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}

@@ -1,0 +1,256 @@
+import XCTest
+@testable import GPXCore
+
+final class VideoTests: XCTestCase {
+    private let trip = [("Lisbon", 38.72, -9.14), ("Madrid", 40.42, -3.70), ("Bangkok", 13.75, 100.50), ("Tokyo", 35.68, 139.69), ("San Francisco", 37.77, -122.42)]
+
+    private func document(_ stops: [(String, Double, Double)]? = nil) throws -> GPXDocument {
+        let points = (stops ?? trip).enumerated().map { i, s in
+            "<trkpt lat=\"\(s.1)\" lon=\"\(s.2)\"><ele>\(10 * i)</ele><time>2024-0\(i + 1)-01T10:00:00Z</time><name>\(s.0)</name></trkpt>"
+        }.joined()
+        return try GPXDocument(data: Data("<gpx version=\"1.1\"><trk><name>Trip</name><trkseg>\(points)</trkseg></trk></gpx>".utf8))
+    }
+
+    private func maker(_ s: VideoSettings, _ c: RouteChoices = .init(), _ d: GPXDocument? = nil) throws -> FrameMaker {
+        let route = try XCTUnwrap(Route(d ?? document(), c))
+        let board = Storyboard(route, c, s, Journey(route, Self.countries)), size = s.size(shortSide: 540)
+        return FrameMaker(board, land: TerrainMap(), borders: try borders(), places: try places(), countries: Self.countries, width: size.width, height: size.height,
+                          measure: { t, size, _ in Double(t.count) * size * 0.6 })
+    }
+
+    private static let countries: CountryMap = {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../App/Resources/countries.bin")
+        return (try? Data(contentsOf: file)).flatMap { CountryMap($0) } ?? .none
+    }()
+
+    func testCountries() throws {
+        let map = Self.countries
+        func name(_ lat: Double, _ lon: Double) -> String? { let p = Geo.project(lat, lon); return map.find(p.x, p.y).map { map.countries[$0].name } }
+        for (lat, lon, n) in [(48.85, 2.35, "France"), (52.37, 4.90, "Netherlands"), (13.75, 100.5, "Thailand"), (-33.87, 151.1, "Australia"), (42.44, 19.26, "Montenegro"),
+                              (43.74, 7.42, "Monaco"), (1.35, 103.82, "Singapore"), (64.7, 177.0, "Russia"), (17.97, 102.63, "Laos"), (-29.6, 28.2, "Lesotho")] {
+            XCTAssertEqual(name(lat, lon), n)
+        }
+        XCTAssertNil(name(0, -30))
+        XCTAssertEqual(map.countries.first { $0.code == "PT" }?.flag, "🇵🇹")
+        XCTAssertNil(CountryMap(Data("CTR1".utf8) + Data([9, 9, 9, 9, 9, 9])))
+    }
+
+    func testOverlandJourney() throws {
+        let stops: [(String, Double, Double)] = [("London", 51.5, -0.12), ("Paris", 48.86, 2.35), ("Rome", 41.9, 12.5), ("Tunis", 36.8, 10.18), ("Algiers", 36.75, 3.06)]
+        let route = try XCTUnwrap(Route(try document(stops)))
+        let journey = Journey(route, Self.countries)
+        XCTAssertEqual(journey.visits.map(\.name), ["United Kingdom", "France", "Italy", "Tunisia", "Algeria"])
+        XCTAssertEqual(journey.atSea, [false, false, true, false])
+        for (a, b) in zip(journey.visits, journey.visits.dropFirst()) { XCTAssertLessThan(a.entered, b.entered) }
+        // The border into France is crossed on the way, not on arriving in Paris.
+        XCTAssertLessThan(journey.visits[1].entered, route.points[1].distance * 0.8)
+        var s = VideoSettings()
+        VideoPreset.overland.apply(to: &s)
+        let b = Storyboard(route, .init(), s, journey)
+        XCTAssertFalse(b.models.contains(where: \.flies))
+        XCTAssertEqual(b.models[2], .ship)
+        XCTAssertEqual(b.total(.flights)?.value, "0")
+        XCTAssertEqual(b.total(.countries)?.value, "5")
+        XCTAssertEqual(b.total(.continents)?.value, "2")
+        XCTAssertEqual(b.total(.days)?.value, "122")
+        XCTAssertTrue(b.caption.contains("5 countries") && b.caption.contains("0 flights"))
+        var c = RouteChoices()
+        c.hiddenCountries = ["Italy"]
+        XCTAssertEqual(Storyboard(route, c, s, journey).visits.map(\.number), [1, 2, 3, 4])
+    }
+
+    private var resources: URL { URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../App/Resources") }
+    private func borders() throws -> BorderLines { try XCTUnwrap(BorderLines(Data(contentsOf: resources.appendingPathComponent("borders.bin")))) }
+    private func places() throws -> PlaceNames { PlaceNames(try Data(contentsOf: resources.appendingPathComponent("places.tsv"))) }
+
+    private func check(_ f: FrameScene, _ what: String) {
+        for v in f.sky + f.line + f.model { XCTAssertTrue((v.position * 0 + v.color * 0).sum() == 0, "\(what): not a number"); if (v.position * 0).sum() != 0 { return } }
+        for t in f.tiles { XCTAssertEqual((t.matrix.0 + t.matrix.1 + t.matrix.2 + t.matrix.3).sum() * 0, 0, what) }
+        XCTAssertFalse(f.tiles.isEmpty, what)
+        XCTAssertLessThanOrEqual(f.tiles.count, 90, what)
+    }
+
+    func testEveryChoiceDraws() throws {
+        var looks: [(String, VideoSettings)] = [("default", .init())]
+        for p in VideoPreset.allCases { var s = VideoSettings(); p.apply(to: &s); looks.append((p.title, s)) }
+        func each<T: CaseIterable>(_ path: WritableKeyPath<VideoSettings, T>) {
+            for v in T.allCases { var s = VideoSettings(); s[keyPath: path] = v; looks.append(("\(v)", s)) }
+        }
+        each(\.aspect); each(\.mapStyle); each(\.timing); each(\.camera); each(\.marker); each(\.sky); each(\.borders); each(\.lineColoring)
+        each(\.pins); each(\.pinStyle); each(\.names); each(\.namePlace); each(\.nameDetail); each(\.font); each(\.textLook); each(\.infoPlace)
+        for m in ModelKind.allCases { var s = VideoSettings(); s.automaticModel = false; s.model = m; looks.append((m.title, s)) }
+        var s = VideoSettings()
+        s.globe = false; s.joinGaps = false; s.countryNames = true; s.cityNames = true; s.showSpeed = true; s.showElevation = true; s.showProfile = true
+        s.showProgress = true; s.intro = 0; s.outro = 0; s.stopHold = 0; s.miles = true
+        looks.append(("flat with everything", s))
+        s.globe = true; s.northUp = true; s.imageLies = true; s.markerTurns = true; s.marker = .image; s.tilt = 78; s.zoom = 5
+        looks.append(("ball with everything", s))
+        for (name, s) in looks {
+            let m = try maker(s)
+            for f in [0, 0.05, 0.3, 0.5, 0.71, 0.95, 1] { check(m.scene(at: m.board.duration * f), name) }
+        }
+    }
+
+    func testSixtyFramesASecond() throws {
+        var s = VideoSettings()
+        let half = try maker(s).board
+        s.fps = 60
+        let full = try maker(s).board
+        XCTAssertEqual(full.duration, half.duration)
+        XCTAssertEqual(Double(full.frameCount), Double(half.frameCount) * 2, accuracy: 1)
+        // The frames in between are new ones, not repeats.
+        let t = full.legStarts[1] + full.legTimes[1] / 2
+        let x = (0..<4).map { full.camera(at: t + Double($0) / 60).x }
+        for (a, b) in zip(x, x.dropFirst()) { XCTAssertNotEqual(a, b) }
+    }
+
+    func testOwnSecondsAndZoom() throws {
+        let d = try document()
+        let route = try XCTUnwrap(Route(d))
+        XCTAssertEqual(route.legs.count, 4)
+        let plain = Storyboard(route, .init(), .init())
+        var c = RouteChoices()
+        c.legs[route.legs[1].id] = .init(model: .train, seconds: 1.5, zoom: 2)
+        let board = Storyboard(route, c, .init())
+        XCTAssertEqual(board.legTimes[1], 1.5, accuracy: 0.001)
+        XCTAssertEqual(board.models[1], .train)
+        for i in [0, 2, 3] { XCTAssertEqual(board.legTimes[i], plain.legTimes[i], accuracy: 0.001) }
+        XCTAssertEqual(board.duration - plain.duration, 1.5 - plain.legTimes[1], accuracy: 0.05)
+        let mid = { (b: Storyboard) in b.camera(at: b.legStarts[1] + b.legTimes[1] / 2).width }
+        // Against the same seconds without the zoom: a faster leg shows more ground by itself.
+        var unzoomed = c
+        unzoomed.legs[route.legs[1].id]?.zoom = 1
+        XCTAssertLessThan(mid(board), mid(Storyboard(route, unzoomed, .init())) * 0.8)
+        // Kept when the file is read again and every id is new.
+        let saved = try JSONDecoder().decode(RouteChoices.Saved.self, from: JSONEncoder().encode(c.saved(d, file: "a")))
+        let again = try document()
+        XCTAssertEqual(RouteChoices(saved, again).legs[try XCTUnwrap(Route(again)).legs[1].id], c.legs[route.legs[1].id])
+    }
+
+    func testPinDotOrNothing() throws {
+        let route = try XCTUnwrap(Route(try document()))
+        var c = RouteChoices()
+        c.marks = [route.points[0].id: .nothing, route.points[1].id: .dot, route.points[2].id: .pin]
+        var s = VideoSettings()
+        s.pinStyle = .flag
+        let pins = Storyboard(route, c, s).pins
+        XCTAssertNil(pins[0].style)
+        XCTAssertEqual(pins[1].style, .dot)
+        XCTAssertNotEqual(pins[2].style, .dot)
+        XCTAssertNotNil(pins[2].style)
+        XCTAssertEqual(pins[3].style, .flag)
+    }
+
+    func testClipsCoverTheVideo() throws {
+        let board = Storyboard(try XCTUnwrap(Route(try document())), .init(), .init()), clips = board.clips
+        XCTAssertEqual(clips.count, 4)
+        XCTAssertEqual(clips.first?.from, 0)
+        XCTAssertEqual(try XCTUnwrap(clips.last).to, board.duration, accuracy: 1e-9)
+        XCTAssertEqual(clips[1].title, "Madrid – Bangkok")
+        for (a, b) in zip(clips, clips.dropFirst()) { XCTAssertEqual(a.to, b.from) }
+    }
+
+    func testCrossesTheDateLine() throws {
+        // Tokyo to San Francisco goes east over the Pacific, not back round the world.
+        let route = try XCTUnwrap(Route(try document()))
+        XCTAssertGreaterThan(route.points[4].x, route.points[3].x)
+        XCTAssertLessThan(route.points[4].x - route.points[3].x, Geo.world / 2)
+    }
+
+    func testTravellerStaysInTheFrame() throws {
+        for p in VideoPreset.allCases {
+            var s = VideoSettings()
+            p.apply(to: &s)
+            let m = try maker(s), b = m.board
+            for k in 0...60 {
+                let t = mix(b.settings.intro, b.travelEnd, Double(k) / 60), f = m.scene(at: t), (metres, leg) = b.metres(at: t), here = b.place(metres, leg: leg)
+                let x = here.x + Geo.world * ((f.view.state.x - here.x) / Geo.world).rounded()
+                guard s.camera == .follow else { continue }
+                let q = try XCTUnwrap(f.view.screen(f.view.local(x, here.y, metres: here.lift)), p.title)
+                XCTAssertTrue(q.x > 0 && q.x < f.view.width && q.y > 0 && q.y < f.view.height, "\(p.title) at \(t): \(q.x), \(q.y)")
+            }
+        }
+    }
+
+    func testNorthUpNeverTurns() throws {
+        var s = VideoSettings()
+        s.northUp = true
+        let b = Storyboard(try XCTUnwrap(Route(try document())), .init(), s)
+        for c in b.cameras { XCTAssertEqual(sin(c.heading), 0, accuracy: 1e-9) }
+    }
+
+    func testBallAndMapAgree() {
+        for (lat, lon) in [(0.0, 0.0), (52.4, 4.9), (-33.9, 151.2), (64.1, -21.9)] {
+            let p = Geo.project(lat, lon), q = CameraView.mapPlace(CameraView.direction(p.x, p.y))
+            XCTAssertEqual(p.x, q.x, accuracy: 1)
+            XCTAssertEqual(p.y, q.y, accuracy: 1)
+        }
+        // The middle of the picture is the place looked at, flat, round and in between.
+        for width in [Geo.world / 5000, Geo.world / 400, Geo.world / 20, Geo.world] {
+            let p = Geo.project(48.2, 16.4)
+            let v = CameraView(CameraState(x: p.x, y: p.y, height: 0, width: width, heading: 0.7, tilt: 0.6, drop: 0), width: 1080, height: 1920, round: true)
+            let q = v.screen(v.local(p.x, p.y))!
+            XCTAssertEqual(q.x, 540, accuracy: 0.01)
+            XCTAssertEqual(q.y, 960, accuracy: 0.01)
+        }
+    }
+
+    func testSettingsFromAnotherVersion() {
+        let s = VideoSettings.decode(Data(#"{"travel":40,"camera":"northUp","madeUp":1,"font":"poster","lineColor":255}"#.utf8))
+        XCTAssertEqual(s.travel, 40)
+        XCTAssertEqual(s.camera, .follow)
+        XCTAssertEqual(s.font, .poster)
+        XCTAssertEqual(s.lineColor, RGB(0x0000FF))
+        XCTAssertEqual(VideoSettings.decode(Data("nonsense".utf8)), VideoSettings())
+    }
+
+    func testMapData() throws {
+        let b = try borders()
+        XCTAssertGreaterThan(b.countries.count, 300)
+        XCTAssertGreaterThan(b.states.count, 3000)
+        for l in b.countries + b.states { XCTAssertTrue(l.box.minX >= 0 && l.box.maxX <= Geo.world && l.box.minY >= 0 && l.box.maxY <= Geo.world) }
+        let all = try places().places
+        XCTAssertTrue(all.contains { $0.isCountry && $0.name == "Portugal" })
+        XCTAssertTrue(all.contains { !$0.isCountry && $0.name == "Bangkok" })
+        XCTAssertNil(BorderLines(Data([1, 2, 3])))
+        XCTAssertNil(BorderLines(Data("BRD1".utf8) + Data([255, 255, 255, 0, 9, 9])))
+    }
+
+    func testBadPictures() {
+        XCTAssertNil(TerrainMap.decode(Data()))
+        XCTAssertNil(TerrainMap.decode(Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13])))
+    }
+
+    func testLongTripIsNotTooLong() throws {
+        let stops: [(String, Double, Double)] = (0..<150).map { (i: Int) in
+            let k = Double(i)
+            return ("Stop \(i)", 40 + 10 * sin(k / 9), k * 0.5 - 20)
+        }
+        let points = stops.map { "<trkpt lat=\"\($0.1)\" lon=\"\($0.2)\"><name>\($0.0)</name></trkpt>" }.joined()
+        let d = try GPXDocument(data: Data("<gpx version=\"1.1\"><trk><trkseg>\(points)</trkseg></trk></gpx>".utf8))
+        var s = VideoSettings()
+        s.suit(try XCTUnwrap(Route(d)))
+        let m = try maker(s, .init(), d)
+        XCTAssertLessThan(m.board.duration, 95)
+        for k in 0...20 { check(m.scene(at: m.board.duration * Double(k) / 20), "long trip") }
+    }
+
+    /// Every file in the GPX_SAMPLES folder makes a video without falling over.
+    func testSamples() throws {
+        guard let folder = ProcessInfo.processInfo.environment["GPX_SAMPLES"] else { throw XCTSkip("Set GPX_SAMPLES to a folder of files.") }
+        var made = 0
+        for case let url as URL in FileManager.default.enumerator(at: URL(fileURLWithPath: folder), includingPropertiesForKeys: nil)! where url.pathExtension.lowercased() == "gpx" {
+            guard let d = try? GPXDocument(data: Data(contentsOf: url)), let route = Route(d) else { continue }
+            for p in [VideoPreset.trip, .race] {
+                var s = VideoSettings()
+                p.apply(to: &s)
+                s.suit(route)
+                let m = try maker(s, .init(), d)
+                for f in [0, 0.2, 0.6, 1] { check(m.scene(at: m.board.duration * f), url.lastPathComponent) }
+            }
+            made += 1
+        }
+        print("VIDEOS \(made)")
+        XCTAssertGreaterThan(made, 0)
+    }
+}

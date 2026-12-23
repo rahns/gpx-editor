@@ -1,36 +1,46 @@
-# GPX Editor
+# GPX to Reel
 
-A native iPhone app for fixing GPX files: move, add, edit and delete points on a map. iOS 18 or later.
+A native iPhone app that turns a GPX file into an animated map video for Instagram and the like. iOS 18 or later.
 
-- **Move:** tap a point, then drag the orange handle.
-- **Add:** tap the line, or select a point and choose Add to place points before or after it.
-- **Delete:** one point, a range, or everything in an area you draw.
-- **Edit:** exact coordinates, name, elevation and time (UTC).
-- Undo and redo everything since the file was opened. Work is saved in the app as you go.
+- **Map:** satellite, hybrid, standard or muted, with 3D terrain and a round Earth seen from space by day, sunset or night.
+  Borders, country names and major cities can each be turned on or off.
+- **The story of the trip:** countries light up as you enter them, with a flag at every border, counters for days and
+  countries, and the big numbers at the start and the end. Overland mode never shows a plane.
+- **Traveller:** 3D vehicles and people, flat icons, or your own PNG or JPG. Each stretch can have its own.
+- **Speed:** a time for the whole trip, or for any stretch between two points.
+- **Camera, line, points and text:** zoom, tilt, north up, colours, pins or dots or nothing, names, fonts.
+- **Format:** 9:16, 4:5, 1:1 or 16:9, as one video or a clip per stretch, ready to cut photos in between.
 
-## What happens to the file
+A live preview shows every change. The points in the file can also be edited: move, add, delete, and change names,
+elevations and times. The original file is never changed.
 
-The original is never changed; Export makes a new `-edited.gpx`. Everything you didn't edit is copied byte for byte,
-including extensions the app doesn't understand. Two things to know:
+## What leaves the phone
 
-- A point added between two others gets a time and elevation estimated from them. At either end of a line, both stay empty.
-- Summary data elsewhere in the file (such as `<bounds>`) isn't recalculated.
+The GPX file stays on the phone. To draw the map, the app asks Apple for map pictures and
+[AWS Open Data](https://registry.opendata.aws/terrain-tiles/) for terrain heights, so both see which areas are shown.
 
-Polarsteps exports hold every stop twice, as a named waypoint and as a track point. The app shows one point and
-edits both together.
+## Limits
 
-Files must be UTF-8. Maps come from Apple and need a connection; the GPX file itself never leaves the phone.
+- Place labels that are part of Apple's hybrid, standard and muted maps can't be turned off. Satellite has none.
+- 3D terrain is made from open height data with Apple's pictures on top; it isn't Apple's own 3D view.
+- Country outlines are simplified, so a track close to a border can count a country it didn't enter. Each can be turned off.
+- There's no music: add it in Instagram.
+- Edited files: a point added between two others gets a time and elevation estimated from them, and summary data such as
+  `<bounds>` isn't recalculated. Files must be UTF-8.
 
 ## Building
 
-- **GitHub Actions:** every push to `main` runs the tests and makes an unsigned IPA (Actions → Build → Artifacts).
 - **Foundry:** open the folder and build. `henge-project.json` is the project; the icon needs `carc`.
 - **Xcode:** `brew install xcodegen && xcodegen generate`.
 
-`Core/` is the parser, editing engine and geometry, with no UI. `App/` is the app.
+`Core/` reads and edits files and works out every frame of a video, with no UI. `App/` draws the frames and holds the screens.
 
 ## Testing
 
 `swift test --package-path Core` tests the engine, on a Mac or on Linux. To also check real files, put them in a folder
-and set `GPX_SAMPLES` to its path: each one is opened, edited, saved, read back and undone. The app's screens have no
-automated tests.
+and set `GPX_SAMPLES` to its path. The screens and the Metal drawing have no automated tests.
+
+## Credits
+
+Borders, country shapes and place names: [Natural Earth](https://www.naturalearthdata.com), public domain.
+Terrain heights: [Mapzen terrain tiles](https://github.com/tilezen/joerd/blob/master/docs/attribution.md) and their sources.

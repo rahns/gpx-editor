@@ -1,18 +1,23 @@
 {
   "name": "GPXEditor",
   "bundle_id": "com.rahns.gpxeditor",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "min_ios": "18.0",
   "commands": ["sh foundry/assets.sh"],
   "sources": ["App/**/*.swift", "Core/Sources/**/*.swift"],
-  "frameworks": ["UIKit", "SwiftUI", "Combine", "MapKit", "CoreLocation", "UniformTypeIdentifiers"],
+  "frameworks": ["UIKit", "SwiftUI", "Combine", "MapKit", "CoreLocation", "UniformTypeIdentifiers",
+    "Metal", "QuartzCore", "CoreGraphics", "CoreText", "CoreVideo", "CoreMedia", "AVFoundation", "Photos", "PhotosUI", "MessageUI"],
   "resources": [
     "build/assets/Assets.car:Assets.car",
     "build/assets/AppIcon60x60@2x.png:AppIcon60x60@2x.png",
-    "build/assets/AppIcon60x60@3x.png:AppIcon60x60@3x.png"
+    "build/assets/AppIcon60x60@3x.png:AppIcon60x60@3x.png",
+    "App/Resources/borders.bin:borders.bin",
+    "App/Resources/countries.bin:countries.bin",
+    "App/Resources/places.tsv:places.tsv"
   ],
   "info": {
-    "CFBundleDisplayName": "GPX Editor",
+    "CFBundleDisplayName": "GPX to Reel",
+    "NSPhotoLibraryAddUsageDescription": "Saves the videos you make to your photo library.",
     "UIDeviceFamily": [1],
     "UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait"],
     "ITSAppUsesNonExemptEncryption": false,
