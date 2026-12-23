@@ -130,9 +130,9 @@ final class MapPictures: @unchecked Sendable {
         try await wait(keys, storing: false, patient: patient) { self.has($0) }
     }
 
-    /// Waits until all of these are on the phone. `left` hears how many are still to come.
-    @MainActor func store(_ keys: [Key], patient: Bool = true, left: @MainActor (Int) -> Void = { _ in }) async throws {
-        try await wait(keys, storing: true, patient: patient, left: left) { self.isStored($0) }
+    /// Waits until all of these are on the phone, or until `enough` says to do without the rest. `left` hears how many are still to come.
+    @MainActor func store(_ keys: [Key], patient: Bool = true, enough: @MainActor () -> Bool = { false }, left: @MainActor (Int) -> Void = { _ in }) async throws {
+        try await wait(keys, storing: true, patient: patient, enough: enough, left: left) { self.isStored($0) }
     }
 
     /// The picture of this tile or, without it, the sharpest one of more around it.
@@ -146,14 +146,14 @@ final class MapPictures: @unchecked Sendable {
         return nil
     }
 
-    @MainActor private func wait(_ keys: [Key], storing only: Bool, patient: Bool, left report: @MainActor (Int) -> Void = { _ in }, until here: (Key) -> Bool) async throws {
+    @MainActor private func wait(_ keys: [Key], storing only: Bool, patient: Bool, enough: @MainActor () -> Bool = { false }, left report: @MainActor (Int) -> Void = { _ in }, until here: (Key) -> Bool) async throws {
         let began = Date()
         defer { drop(keys) }
         while true {
             try Task.checkCancellation()
             let left = keys.filter { !here($0) }
             report(left.count)
-            if left.isEmpty || !patient && Connection.shared.cannotLoad && !left.contains(where: { !only && isStored($0) }) { return }
+            if left.isEmpty || enough() || !patient && Connection.shared.cannotLoad && !left.contains(where: { !only && isStored($0) }) { return }
             if left.contains(where: { gaveUp[$0].map { $0 >= began } ?? false }) { throw Trouble.unavailable }
             for key in left {
                 if !demands.contains(key) { demands.append(key) }

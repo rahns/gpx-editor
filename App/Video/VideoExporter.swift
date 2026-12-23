@@ -112,6 +112,9 @@ enum VideoExporter {
         return urls
     }
 
+    /// How many seconds a fast video may spend on getting sharper maps.
+    private static let patience = 60.0
+
     /// For a video with the map as the preview has it: fetches what's missing if that's possible, and otherwise makes do with
     /// what's on the phone. Never waits for a connection.
     private static func loadSome(_ source: FrameSource, _ studio: Studio, _ pieces: [Piece], _ total: Int, _ progress: @escaping @MainActor @Sendable (Progress) -> Void) async throws {
@@ -134,28 +137,39 @@ enum VideoExporter {
             }
         }
         // The land is flat where its heights don't come soon, as in the preview.
-        await studio.lands.load(hills, within: 6)
+        await studio.lands.load(hills, within: 20)
         try Task.checkCancellation()
-        // As in the preview, a rougher picture stands in where the sharp one was never loaded. So a video that was watched in the
-        // preview starts right away. Where there's nothing of the kind, one rough picture does for sixteen sharp ones.
+        // Where there's nothing at all, one rough picture does for sixteen sharp ones. With those, the video can be made.
         var asked: Set<TileID> = []
-        let missing = shown.filter { id in maps.nearest(key(id)).map { id.z - $0.id.z > 3 } ?? true }
+        let rough = shown.filter { id in maps.nearest(key(id)).map { id.z - $0.id.z > 3 } ?? true }
             .map { $0.ancestor(max($0.z - 2, TilePicker.minZoom)) }.filter { asked.insert($0).inserted }.map(key)
+        // Then the sharp ones, for as long as that's worth it. The rough ones stand in for the rest.
+        let sharp = shown.filter { !asked.contains($0) }.map(key).filter { !maps.isStored($0) }
+        let missing = rough + sharp, began = Clock.now
+        /// By the pictures or by the time that's left, whichever is further.
+        @Sendable func part(_ n: Int) -> Double {
+            let time = n < rough.count ? 0 : min((Clock.now - began) / patience, 1)
+            return 0.1 + 0.9 * max(Double(n) / Double(max(missing.count, 1)), time)
+        }
         var got = 0, troubles = 0
         while got < missing.count, troubles < 3, await !MainActor.run(body: { Connection.shared.cannotLoad }) {
             try Task.checkCancellation()
+            if got >= rough.count, Clock.now - began > patience { break }
             if await MainActor.run(body: { BackgroundWork.shared.isAway }) {
-                try await comeBack("Part of the map still had to be loaded.", Progress(step: 0.1 + 0.9 * Double(got) / Double(missing.count), waits: true), progress)
+                // Maps only load on the screen, but the sharp ones can be done without.
+                if got >= rough.count { break }
+                try await comeBack("Part of the map still had to be loaded.", Progress(step: part(got), waits: true), progress)
             }
-            let batch = Array(missing[got..<min(got + 40, missing.count)]), sofar = got
+            let end = got < rough.count ? min(got + 40, rough.count) : min(got + 24, missing.count)
+            let batch = Array(missing[got..<end]), sofar = got, needed = got < rough.count
             var last = -1
             do {
-                try await maps.store(batch, patient: false) { left in
+                try await maps.store(batch, patient: false, enough: { !needed && (BackgroundWork.shared.isAway || Clock.now - began > patience) }) { left in
                     guard left != last else { return }
                     last = left
                     let n = sofar + batch.count - left, loaded = MapCache.shared.added - before
                     let each = Double(loaded + 10 * 400_000) / Double(n + 10)
-                    progress(Progress(step: 0.1 + 0.9 * Double(n) / Double(missing.count), loaded: loaded, expected: loaded + Int(each * Double(missing.count - n))))
+                    progress(Progress(step: part(n), loaded: loaded, expected: loaded + Int(each * Double(missing.count - n))))
                 }
             } catch is MapPictures.Trouble { troubles += 1 }
             got += batch.count

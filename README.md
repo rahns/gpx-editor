@@ -24,8 +24,9 @@ file is never changed.
 
 A live preview shows every change, including edits made to the points, and can fill the screen. Every change can be undone.
 
-**Quality:** As in Preview, the default, is faster but lower quality: 540p, 24 frames per second and rougher maps. That works
-offline with whatever is on the phone, and starts right away once the preview has been played through. Full Quality takes longer but looks better: it has the
+**Quality:** As in Preview, the default, is faster but lower quality: 540p, 24 frames per second and rougher maps. Online, it
+first spends up to a minute or so getting maps that are missing; offline, it uses whatever is on the phone.
+Full Quality takes longer but looks better: it has the
 chosen resolution and 30 or 60 frames per second, and fetches every bit of map before it starts.
 
 **Making the video in the background:** the map loads first, with the app open, because iOS only gives out map pictures while

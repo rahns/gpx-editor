@@ -601,7 +601,7 @@ struct MapDetailSection: View {
             }
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
-                Text("**As in Preview** is faster, but lower quality: 540p, 24 frames per second and rougher maps. It works offline too. Play the preview through first for the best maps.")
+                Text("**As in Preview** is faster, but lower quality: 540p, 24 frames per second and rougher maps. When you're online, it spends up to a minute or so getting missing maps. It works offline too.")
                 Text("**Full Quality** takes longer, but is higher quality: up to 4K and 60 frames per second, with every bit of map fetched first. Best for the video you'll post.")
             }
         }
