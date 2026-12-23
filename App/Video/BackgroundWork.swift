@@ -20,26 +20,29 @@ final class BackgroundWork {
     private var title = ""
     private var state = ReelAttributes.ContentState(part: 0, status: "")
     private var overall = 0.0
+    /// Fine enough that every frame counts: iOS ends tasks that don't seem to get anywhere.
+    private static let units = 1_000_000.0
     private var active = false
     private var systemTask: BGTask?
     private var short = UIBackgroundTaskIdentifier.invalid
     private var activity: Activity<ReelAttributes>?
     private var lastShown = Date.distantPast
     private var backup: Task<Void, Never>?
-    private var registered = false
+    private var started = Date()
+    /// Why the video last had to wait, or can't go on for long in the background.
+    private(set) var reason: String?
 
-    /// Must start with the app's bundle ID, or iOS refuses the task.
-    private static var identifier: String? {
-        (Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String])?.first
+    /// A new one for every task, as iOS wants it: the app's bundle ID as it's installed, then something of our own. It has to
+    /// fit one of the patterns in Info.plist.
+    private static func identifier() -> String? {
+        let patterns = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String] ?? []
+        guard let app = Bundle.main.bundleIdentifier else { return nil }
+        let id = "\(app).export.\(UUID().uuidString)"
+        return patterns.contains { $0.hasSuffix("*") && id.hasPrefix($0.dropLast()) } ? id : nil
     }
 
-    /// While the app launches, and only then.
+    /// Once, when the app launches.
     func prepare() {
-        if #available(iOS 26.0, *), let id = Self.identifier {
-            registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: id, using: .main) { task in
-                MainActor.assumeIsolated { BackgroundWork.shared.run(task) }
-            }
-        }
         let center = NotificationCenter.default
         center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { BackgroundWork.shared.left() }
@@ -59,6 +62,7 @@ final class BackgroundWork {
         self.title = title
         state = .init(part: 0, status: "Getting ready")
         overall = 0
+        reason = nil
         active = true
         ask()
     }
@@ -71,7 +75,7 @@ final class BackgroundWork {
         state = new
         overall = part
         if #available(iOS 26.0, *), let task = systemTask as? BGContinuedProcessingTask {
-            task.progress.completedUnitCount = Int64(part * 1000)
+            task.progress.completedUnitCount = Int64(part * Self.units)
             if urgent { task.updateTitle(title, subtitle: status) }
         }
         guard activity != nil, urgent || Date().timeIntervalSince(lastShown) > 2 else { return }
@@ -104,7 +108,9 @@ final class BackgroundWork {
     /// Whether there's time to work right now.
     var mayWork: Bool { !isAway || systemTask != nil || short != .invalid }
 
-    func waitUntilOpen() async throws {
+    /// `why` is for when it isn't simply that the time was up.
+    func waitUntilOpen(_ why: String? = nil) async throws {
+        if isAway, let why { reason = why }
         while isAway { try await Task.sleep(for: .milliseconds(300)) }
     }
 
@@ -112,7 +118,20 @@ final class BackgroundWork {
 
     private func ask() {
         guard systemTask == nil else { return }
-        if #available(iOS 26.0, *), registered, let id = Self.identifier {
+        if #available(iOS 26.0, *) {
+            guard let id = Self.identifier() else {
+                reason = "The app was installed under another ID (\(Bundle.main.bundleIdentifier ?? "none")), so iOS doesn't allow long background work."
+                startActivity()
+                return
+            }
+            // Tasks of this kind may be registered at any time, each ID once.
+            guard BGTaskScheduler.shared.register(forTaskWithIdentifier: id, using: .main, launchHandler: { task in
+                MainActor.assumeIsolated { BackgroundWork.shared.run(task) }
+            }) else {
+                reason = "iOS didn't accept the background task's ID (\(id))."
+                startActivity()
+                return
+            }
             let request = BGContinuedProcessingTaskRequest(identifier: id, title: title, subtitle: state.status)
             request.strategy = .fail
             do {
@@ -122,10 +141,14 @@ final class BackgroundWork {
                 backup = Task { [weak self] in
                     try? await Task.sleep(for: .seconds(2))
                     guard !Task.isCancelled, let self, self.active, self.systemTask == nil, !self.isAway else { return }
+                    self.reason = "iOS didn't start the background task."
                     self.startActivity()
                 }
                 return
-            } catch {}
+            } catch {
+                let e = error as NSError
+                reason = "iOS refused the background task (\(e.domain) \(e.code))."
+            }
         }
         startActivity()
     }
@@ -134,13 +157,14 @@ final class BackgroundWork {
         guard active, systemTask == nil else { task.setTaskCompleted(success: false); return }
         backup?.cancel()
         systemTask = task
+        started = Date()
         // Also when the person stops it in the Dynamic Island. The video then waits until the app is opened.
         task.expirationHandler = {
             DispatchQueue.main.async { MainActor.assumeIsolated { BackgroundWork.shared.lose(task) } }
         }
         if #available(iOS 26.0, *), let task = task as? BGContinuedProcessingTask {
-            task.progress.totalUnitCount = 1000
-            task.progress.completedUnitCount = Int64(overall * 1000)
+            task.progress.totalUnitCount = Int64(Self.units)
+            task.progress.completedUnitCount = Int64(overall * Self.units)
         }
         endShort()
         if let activity {
@@ -151,6 +175,7 @@ final class BackgroundWork {
 
     private func lose(_ task: BGTask) {
         guard systemTask === task else { return }
+        reason = "iOS ended the background task after \(Int(Date().timeIntervalSince(started))) seconds."
         systemTask = nil
         task.setTaskCompleted(success: false)
         if active, !isAway { startActivity() }

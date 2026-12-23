@@ -285,6 +285,9 @@ struct MakeVideoView: View {
                 Text(now.stage == .loading ? "Keep the app open for this part: iOS only loads maps while it's on the screen." : Self.leaving)
                     .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 32)
             }
+            if let reason = BackgroundWork.shared.reason {
+                Text(reason).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 32).textSelection(.enabled)
+            }
             Button("Cancel", role: .cancel) { studio.stopMaking() }.buttonStyle(.bordered)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

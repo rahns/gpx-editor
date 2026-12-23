@@ -47,8 +47,8 @@ Wi‑Fi Only stops these downloads on mobile data and hotspots; without it, maki
 ## Building
 
 - **Foundry:** open the folder and build. `henge-project.json` is the project; the icon needs `carc`, and `foundry/widgets.sh`
-  builds the Live Activity's extension. iOS 26 only allows the background task if the installed app's bundle ID is still
-  `com.rahns.gpxeditor`; an installer that changes it gets the half-minute version.
+  builds the Live Activity's extension. iOS 26 only allows the background task if the installed app's bundle ID still
+  starts with `com.rahns.gpxeditor`; an installer that replaces it gets the half-minute version.
 - **Xcode:** `brew install xcodegen && xcodegen generate`.
 
 `Core/` reads and edits files and works out every frame of a video, with no UI. `App/` draws the frames and holds the screens. `Widgets/` is the

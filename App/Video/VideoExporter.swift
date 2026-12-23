@@ -79,7 +79,9 @@ enum VideoExporter {
                     let trips = await MainActor.run { BackgroundWork.shared.trips }
                     do {
                         try await write(piece, to: url, source, studio, renderer) { frame, waits in
-                            if frame % 3 == 0 || waits {
+                            // Rarely enough not to slow it down on the screen; every frame where iOS watches for progress.
+                            let every = await BackgroundWork.shared.isAway ? 1 : 3
+                            if frame % every == 0 || waits {
                                 await progress(Progress(stage: .drawing, step: Double(before + frame) / Double(total), waits: waits))
                             }
                         }
@@ -87,7 +89,7 @@ enum VideoExporter {
                     } catch let error as Trouble {
                         // iOS can stop the video encoder when an app is left. The file is lost then, but the map isn't.
                         guard attempt < 4, await MainActor.run(body: { BackgroundWork.shared.trips != trips || BackgroundWork.shared.isAway }) else { throw error }
-                        if attempt > 1 { try await comeBack(Progress(stage: .drawing, step: Double(before) / Double(total), waits: true), progress) }
+                        if attempt > 1 { try await comeBack("The video encoder was stopped (\(error.localizedDescription))", Progress(stage: .drawing, step: Double(before) / Double(total), waits: true), progress) }
                         try? FileManager.default.removeItem(at: url)
                     }
                 }
@@ -109,7 +111,7 @@ enum VideoExporter {
         for piece in pieces {
             for i in stride(from: 0, to: frames(piece, fps), by: max(fps / 6, 1)) {
                 try Task.checkCancellation()
-                missing.formUnion(maker.tilesNeeded(at: time(i, piece, maker, fps)))
+                for id in maker.tilesNeeded(at: time(i, piece, maker, fps)) { missing.formUnion([id, spare(id)]) }
             }
         }
         let count = missing.filter { !maps.isStored(.init(look: source.look, id: $0)) }.count, before = MapCache.shared.added
@@ -132,11 +134,13 @@ enum VideoExporter {
                 try await hills(times.reduce(into: Set<TileID>()) { $0.formUnion(maker.landNeeded(at: $1)) }, studio) { await progress(now(part, got, 0, waits: $0)) }
                 var wanted: [MapPictures.Key] = []
                 for t in times {
-                    for id in maker.tilesNeeded(at: t) where seen.insert(id).inserted { wanted.append(.init(look: source.look, id: id)) }
+                    for id in maker.tilesNeeded(at: t) {
+                        for id in [id, spare(id)] where seen.insert(id).inserted { wanted.append(.init(look: source.look, id: id)) }
+                    }
                 }
                 let keys = wanted.filter { !maps.isStored($0) }
                 if !keys.isEmpty {
-                    if await MainActor.run(body: { BackgroundWork.shared.isAway }) { try await comeBack(now(part, got, keys.count, waits: true), progress) }
+                    if await MainActor.run(body: { BackgroundWork.shared.isAway }) { try await comeBack("Part of the map still had to be loaded.", now(part, got, keys.count, waits: true), progress) }
                     let sofar = got
                     var last = -1
                     try await maps.store(keys) { left in
@@ -152,13 +156,17 @@ enum VideoExporter {
         await progress(Progress(step: 1))
     }
 
+    /// A rougher picture of the same place and more around it: the view can turn out a little different when it's drawn, and
+    /// nothing new can be loaded in the background.
+    private static func spare(_ id: TileID) -> TileID { id.ancestor(max(id.z - 2, TilePicker.minZoom)) }
+
     private static func time(_ frame: Int, _ piece: Piece, _ maker: FrameMaker, _ fps: Int) -> Double {
         min(piece.from + Double(frame) / Double(fps), maker.board.duration)
     }
 
-    private static func comeBack(_ now: Progress, _ progress: @escaping @MainActor @Sendable (Progress) -> Void) async throws {
+    private static func comeBack(_ why: String, _ now: Progress, _ progress: @escaping @MainActor @Sendable (Progress) -> Void) async throws {
         if await MainActor.run(body: { BackgroundWork.shared.isAway }) { await progress(now) }
-        try await BackgroundWork.shared.waitUntilOpen()
+        try await BackgroundWork.shared.waitUntilOpen(why)
     }
 
     private static func frames(_ p: Piece, _ fps: Int) -> Int { max(1, Int(((p.to - p.from) * Double(fps)).rounded())) }
@@ -178,7 +186,7 @@ enum VideoExporter {
                 guard Connection.shared.isBlocked || away else { throw error }
                 if BackgroundWork.shared.isAway {
                     await waiting(true)
-                    try await BackgroundWork.shared.waitUntilOpen()
+                    try await BackgroundWork.shared.waitUntilOpen("The 3D landscape couldn't be loaded.")
                     await waiting(false)
                 }
                 try await Connection.shared.waitUntilAllowed()
@@ -259,8 +267,16 @@ enum VideoExporter {
                         if (try? autoreleasepool { try renderer.draw(scene, land: land, font: s.font, sticker: source.sticker?.texture, into: buffer) { ready[$0] } }) != nil { break }
                         refused += 1
                     } else if mayWork {
-                        let ready = Dictionary(keys.compactMap { k in maps.plainPicture(k).map { (k.id, $0) } }) { a, _ in a }
-                        if ready.count == needed {
+                        var ready: [TileID: PictureData] = [:], whole = true
+                        for key in keys where ready[key.id] == nil {
+                            var id = key.id, found = maps.plainPicture(key)
+                            while found == nil, id.z > TilePicker.minZoom {
+                                id = id.ancestor(id.z - 1)
+                                found = ready[id] ?? maps.plainPicture(.init(look: look, id: id))
+                            }
+                            if let found { ready[id] = found } else { whole = false }
+                        }
+                        if whole {
                             let painter = soft ?? SoftRenderer(width: width, height: height)
                             soft = painter
                             try autoreleasepool { try FrameRenderer.draw(scene, with: painter, land: land, font: s.font, sticker: source.sticker?.picture, into: buffer) { ready[$0] } }
@@ -269,7 +285,7 @@ enum VideoExporter {
                         // iOS cleared some of the map away: it has to be fetched again, on the screen.
                         if !away { try await maps.store(keys); continue }
                         await step(i, true)
-                        try await BackgroundWork.shared.waitUntilOpen()
+                        try await BackgroundWork.shared.waitUntilOpen("Part of the map was no longer on the phone.")
                     } else {
                         await step(i, true)
                         try await BackgroundWork.shared.waitUntilOpen()
