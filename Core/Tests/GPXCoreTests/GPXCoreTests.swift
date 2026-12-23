@@ -1,5 +1,10 @@
-import MapKit
 import XCTest
+#if canImport(MapKit)
+import MapKit
+#endif
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 @testable import GPXCore
 
 /// Same shape as a Polarsteps export: one line, every stop once as a named waypoint and once in the track.
@@ -244,6 +249,7 @@ final class EditingTests: XCTestCase {
 }
 
 final class GeometryTests: XCTestCase {
+    #if canImport(MapKit)
     func testProjectionMatchesMapKit() {
         for (lat, lon) in [(0.0, 0.0), (48.85, 2.35), (-37.8, 144.9), (80, -179), (-8.7, 115.1)] {
             let ours = Geo.project(lat, lon), theirs = MKMapPoint(CLLocationCoordinate2D(latitude: lat, longitude: lon))
@@ -254,6 +260,7 @@ final class GeometryTests: XCTestCase {
             XCTAssertEqual(back.lon, lon, accuracy: 1e-9)
         }
     }
+    #endif
 
     func testNearestMatchesACheckOfEveryPoint() throws {
         let g = ListGeometry(try open(makeTrack(5000)).document.lists[0])
@@ -290,7 +297,7 @@ final class SpeedTests: XCTestCase {
         let bytes = Array(makeTrack(100_000).utf8)
         func time<T>(_ what: String, limit: Double, _ f: () throws -> T) rethrows -> T {
             let t = Date(), r = try f(), ms = Date().timeIntervalSince(t) * 1000
-            print(String(format: "SPEED %@: %.1f ms", what, ms))
+            print("SPEED \(what): \((ms * 10).rounded() / 10) ms")
             XCTAssertLessThan(ms, limit, what)
             return r
         }
