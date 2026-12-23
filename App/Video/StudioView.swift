@@ -271,8 +271,9 @@ struct MakeVideoView: View {
 
     private func progress(_ now: VideoExporter.Progress) -> some View {
         VStack(spacing: 18) {
-            Text(now.part, format: .percent.precision(.fractionLength(0))).font(.system(size: 52, weight: .bold, design: .rounded)).monospacedDigit()
-            ProgressView(value: min(max(now.part, 0), 1)).padding(.horizontal, 40)
+            Text(min(max(now.step, 0), 1), format: .percent.precision(.fractionLength(0))).font(.system(size: 52, weight: .bold, design: .rounded)).monospacedDigit()
+            ProgressView(value: min(max(now.step, 0), 1)).padding(.horizontal, 40)
+            Text(now.number).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
             if connection.isBlocked {
                 Label("Waiting for Wi‑Fi", systemImage: "wifi.slash").font(.subheadline.weight(.semibold))
                 if !connection.wifiOnly { Button("Use Mobile Data") { connection.agree() }.buttonStyle(.bordered) }

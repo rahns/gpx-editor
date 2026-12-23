@@ -23,8 +23,11 @@ enum VideoExporter {
     struct Progress: Equatable, Sendable {
         enum Stage: Sendable { case loading, drawing }
         var stage = Stage.loading
+        /// 0…1 of this stage.
+        var step = 0.0
         /// 0…1 over everything.
-        var part = 0.0
+        var part: Double { stage == .loading ? loadingShare * step : loadingShare + (1 - loadingShare) * step }
+        var number: String { stage == .loading ? "Step 1/2" : "Step 2/2" }
         /// Nothing happens until the app is opened.
         var waits = false
         /// Bytes of map loaded for this video, and about how many it will be. 0 if it's all on the phone already.
@@ -41,7 +44,7 @@ enum VideoExporter {
 
         var text: String {
             if waits { return "Open GPX to Reel to carry on" }
-            return stage == .loading ? "Loading the map" : "Drawing the video"
+            return "\(number): " + (stage == .loading ? "Loading the map" : "Drawing the video")
         }
     }
 
@@ -77,14 +80,14 @@ enum VideoExporter {
                     do {
                         try await write(piece, to: url, source, studio, renderer) { frame, waits in
                             if frame % 3 == 0 || waits {
-                                await progress(Progress(stage: .drawing, part: loadingShare + (1 - loadingShare) * Double(before + frame) / Double(total), waits: waits))
+                                await progress(Progress(stage: .drawing, step: Double(before + frame) / Double(total), waits: waits))
                             }
                         }
                         break
                     } catch let error as Trouble {
                         // iOS can stop the video encoder when an app is left. The file is lost then, but the map isn't.
                         guard attempt < 4, await MainActor.run(body: { BackgroundWork.shared.trips != trips || BackgroundWork.shared.isAway }) else { throw error }
-                        if attempt > 1 { try await comeBack(Progress(stage: .drawing, part: loadingShare, waits: true), progress) }
+                        if attempt > 1 { try await comeBack(Progress(stage: .drawing, step: Double(before) / Double(total), waits: true), progress) }
                         try? FileManager.default.removeItem(at: url)
                     }
                 }
@@ -112,10 +115,11 @@ enum VideoExporter {
         let count = missing.filter { !maps.isStored(.init(look: source.look, id: $0)) }.count, before = MapCache.shared.added
         var got = 0
         /// iOS doesn't say how much it downloads, so this goes by the size of the pictures so far. The first few say little.
-        @Sendable func now(_ part: Double, _ got: Int, _ left: Int, waits: Bool = false) -> Progress {
+        /// The percentage goes by the pictures too or, with all of them on the phone, by how much of the video was looked through.
+        @Sendable func now(_ seen: Double, _ got: Int, _ left: Int, waits: Bool = false) -> Progress {
             let loaded = MapCache.shared.added - before, total = max(count, got + left)
             let each = Double(loaded + 10 * 400_000) / Double(got + 10)
-            return Progress(part: part, waits: waits, loaded: loaded, expected: total == 0 ? 0 : loaded + Int(each * Double(total - got)))
+            return Progress(step: total == 0 ? seen : Double(got) / Double(total), waits: waits, loaded: loaded, expected: total == 0 ? 0 : loaded + Int(each * Double(total - got)))
         }
         for piece in pieces {
             let count = frames(piece, fps)
@@ -123,7 +127,7 @@ enum VideoExporter {
             for from in stride(from: 0, to: count, by: fps) {
                 try Task.checkCancellation()
                 let times = (from..<min(from + fps, count)).map { time($0, piece, maker, fps) }
-                let part = loadingShare * Double(done) / Double(total)
+                let part = Double(done) / Double(total)
                 await progress(now(part, got, 0))
                 try await hills(times.reduce(into: Set<TileID>()) { $0.formUnion(maker.landNeeded(at: $1)) }, studio) { await progress(now(part, got, 0, waits: $0)) }
                 var wanted: [MapPictures.Key] = []
@@ -145,6 +149,7 @@ enum VideoExporter {
                 done += times.count
             }
         }
+        await progress(Progress(step: 1))
     }
 
     private static func time(_ frame: Int, _ piece: Piece, _ maker: FrameMaker, _ fps: Int) -> Double {

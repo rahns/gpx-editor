@@ -259,7 +259,7 @@ final class StudioModel: ObservableObject {
                 let urls = try await VideoExporter.make(source, studio, pieces, name: name) { [weak self] p in
                     guard case .working = self?.making else { return }
                     self?.making = .working(p)
-                    BackgroundWork.shared.report(p.part, p.text, waiting: p.waits)
+                    BackgroundWork.shared.report(p.part, step: p.step, p.text, waiting: p.waits)
                 }
                 making = .done(urls)
                 BackgroundWork.shared.end(urls.count == 1 ? "Your video is ready" : "Your \(urls.count) clips are ready")

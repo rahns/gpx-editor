@@ -19,6 +19,7 @@ final class BackgroundWork {
 
     private var title = ""
     private var state = ReelAttributes.ContentState(part: 0, status: "")
+    private var overall = 0.0
     private var active = false
     private var systemTask: BGTask?
     private var short = UIBackgroundTaskIdentifier.invalid
@@ -57,15 +58,18 @@ final class BackgroundWork {
     func begin(_ title: String) {
         self.title = title
         state = .init(part: 0, status: "Getting ready")
+        overall = 0
         active = true
         ask()
     }
 
-    func report(_ part: Double, _ status: String, waiting: Bool = false) {
+    /// iOS's own display gets the progress over everything, as it should only go up; ours shows the step's.
+    func report(_ part: Double, step: Double, _ status: String, waiting: Bool = false) {
         guard active else { return }
-        let new = ReelAttributes.ContentState(part: part, status: status, isWaiting: waiting)
+        let new = ReelAttributes.ContentState(part: step, status: status, isWaiting: waiting)
         let urgent = new.status != state.status || new.isWaiting != state.isWaiting
         state = new
+        overall = part
         if #available(iOS 26.0, *), let task = systemTask as? BGContinuedProcessingTask {
             task.progress.completedUnitCount = Int64(part * 1000)
             if urgent { task.updateTitle(title, subtitle: status) }
@@ -136,7 +140,7 @@ final class BackgroundWork {
         }
         if #available(iOS 26.0, *), let task = task as? BGContinuedProcessingTask {
             task.progress.totalUnitCount = 1000
-            task.progress.completedUnitCount = Int64(state.part * 1000)
+            task.progress.completedUnitCount = Int64(overall * 1000)
         }
         endShort()
         if let activity {
