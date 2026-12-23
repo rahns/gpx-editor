@@ -109,6 +109,7 @@ struct VideoSettings: Codable, Equatable, Sendable {
 
     // Traveller
     var marker = Marker.model
+    /// Guesses a model for each stretch. Not part of a look, so choosing one doesn't turn it back on.
     var automaticModel = true
     var model = ModelKind.car
     var emoji = "🚗"
@@ -259,7 +260,7 @@ enum VideoPreset: String, CaseIterable, Sendable {
         s.sky = d.sky; s.stars = d.stars; s.borders = d.borders; s.borderColor = d.borderColor; s.countryNames = d.countryNames; s.cityNames = d.cityNames; s.northUp = d.northUp
         s.timing = d.timing; s.stopHold = d.stopHold
         s.camera = d.camera; s.tilt = d.tilt; s.zoom = d.zoom; s.autoZoom = d.autoZoom; s.rotation = d.rotation; s.smoothness = d.smoothness
-        s.marker = d.marker; s.automaticModel = d.automaticModel; s.markerSize = d.markerSize; s.markerColor = d.markerColor
+        s.marker = d.marker; s.markerSize = d.markerSize; s.markerColor = d.markerColor
         s.lineColoring = d.lineColoring; s.lineColor = d.lineColor; s.lineWidth = d.lineWidth; s.lineOutline = d.lineOutline
         s.showAhead = d.showAhead; s.flightArcs = d.flightArcs
         s.pins = d.pins; s.pinStyle = d.pinStyle; s.pinColor = d.pinColor; s.pinsStay = d.pinsStay; s.pinDrop = d.pinDrop

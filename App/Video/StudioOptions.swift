@@ -101,8 +101,9 @@ struct StudioOptions: View {
 
     @ViewBuilder private var story: some View {
         Section {
-            toggle("Overland: Never Show a Plane", \.overland)
-        } footer: { Text("Long stretches go by car, bus or train and sea crossings by ship, unless you give a stretch its own model under Speed. Flights then count as 0.") }
+            toggle("Overland: Never Show a Plane", \.overland).disabled(!s.automaticModel)
+        } footer: { Text(s.automaticModel ? "Long stretches go by car, bus or train and sea crossings by ship, unless you give a stretch its own model under Speed. Flights then count as 0."
+                : "This only changes guessed transport, and guessing is off under Traveller.") }
         Section {
             toggle("Light Up Countries", \.fillCountries)
             if s.fillCountries { color("Colour", \.fillColor) }
@@ -252,7 +253,7 @@ struct StudioOptions: View {
         switch s.marker {
         case .model:
             Section {
-                toggle("Choose by Distance and Speed", \.automaticModel)
+                toggle("Guess the Transport", \.automaticModel)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 8)], spacing: 8) {
                     ForEach(ModelKind.allCases, id: \.self) { k in
                         let chosen = !s.automaticModel && s.model == k
@@ -276,7 +277,15 @@ struct StudioOptions: View {
                     }
                 }
                 .listRowInsets(EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
-            } footer: { Text("Each stretch can also have its own model, under Speed.") }
+            } header: { Text("Transport") } footer: {
+                Text(s.automaticModel ? "Each stretch gets a model by its distance and speed. Turn this off, or tap a model, to use one model for the whole trip."
+                    : "The whole trip uses the \(s.model.title) model, and nothing is guessed. A stretch can still have its own, under Speed.")
+            }
+            if studio.choices.ownModels > 0 {
+                Section {
+                    Button("Clear Models Set by Hand") { studio.choices.clearModels() }
+                } footer: { Text("\(studio.choices.ownModels) of the stretches have their own model. Their times and zooms stay.") }
+            }
         case .emoji:
             Section {
                 TextField("Emoji", text: Binding(get: { s.emoji }, set: { new in

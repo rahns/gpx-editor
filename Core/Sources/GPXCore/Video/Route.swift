@@ -18,6 +18,15 @@ struct RouteChoices: Equatable, Sendable {
     var legs: [UInt32: Leg] = [:]
     /// Named stops that don't follow the general choice of pin, by point id.
     var marks: [UInt32: StopMark] = [:]
+    /// Stretches with a model of their own.
+    var ownModels: Int { legs.values.filter { $0.model != nil }.count }
+
+    /// Makes every stretch follow the general model again, keeping its time and zoom.
+    mutating func clearModels() {
+        for id in legs.keys { legs[id]?.model = nil }
+        legs = legs.filter { $0.value != Leg() }
+    }
+
     /// Countries that don't count, by name.
     var hiddenCountries: Set<String> = []
     /// Countries that count although no point says so, by name.

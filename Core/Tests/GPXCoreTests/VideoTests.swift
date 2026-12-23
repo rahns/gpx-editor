@@ -123,6 +123,27 @@ final class VideoTests: XCTestCase {
         XCTAssertEqual(RouteChoices(c.saved(d, file: "a"), d).addedCountries, c.addedCountries)
     }
 
+    func testGuessingCanBeTurnedOff() throws {
+        let route = try XCTUnwrap(Route(try document()))
+        var s = VideoSettings()
+        XCTAssertTrue(Storyboard(route, .init(), s).models.contains(where: \.flies))
+        s.automaticModel = false
+        s.model = .bus
+        // Stays off whichever look is chosen.
+        for p in VideoPreset.allCases {
+            p.apply(to: &s)
+            let board = Storyboard(route, .init(), s, Journey(route, Self.countries, .init(route, .init(), s)))
+            XCTAssertEqual(Set(board.models), [.bus])
+            XCTAssertEqual(board.total(.flights)?.value, "0")
+        }
+        var c = RouteChoices()
+        c.legs[route.legs[0].id] = .init(model: .ship, seconds: 2)
+        c.legs[route.legs[1].id] = .init(model: .train)
+        XCTAssertEqual(c.ownModels, 2)
+        c.clearModels()
+        XCTAssertEqual(c.legs, [route.legs[0].id: .init(seconds: 2)])
+    }
+
     func testSixtyFramesASecond() throws {
         var s = VideoSettings()
         let half = try maker(s).board

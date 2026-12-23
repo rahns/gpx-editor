@@ -121,9 +121,9 @@ struct Journey: Sendable {
         /// By name.
         var added: Set<String> = []
 
-        init(_ route: Route, _ choices: RouteChoices = .init(), overland: Bool = false) {
+        init(_ route: Route, _ choices: RouteChoices = .init(), _ s: VideoSettings = .init()) {
             for l in route.legs {
-                if let own = choices.legs[l.id]?.model { if own.flies { flown.insert(l.id) } } else if l.suggested.flies, !overland { perhapsFlown.insert(l.id) }
+                if let own = choices.legs[l.id]?.model { if own.flies { flown.insert(l.id) } } else if s.automaticModel ? l.suggested.flies && !s.overland : s.model.flies { perhapsFlown.insert(l.id) }
             }
             added = choices.addedCountries
         }

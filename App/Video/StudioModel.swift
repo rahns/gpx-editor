@@ -114,7 +114,7 @@ final class StudioModel: ObservableObject {
         Task {
             let (route, journey, rules, board) = await Task.detached(priority: .userInitiated) { () -> (Route?, Journey, Journey.Rules?, Storyboard?) in
                 guard let r = old ?? Route(document, c) else { return (nil, .none, nil, nil) }
-                let rules = Journey.Rules(r, c, overland: s.overland)
+                let rules = Journey.Rules(r, c, s)
                 let j = old == nil || rules != knownRules ? Journey(r, map, rules) : known
                 return (r, j, rules, Storyboard(r, c, s, j))
             }.value
