@@ -35,6 +35,22 @@ final class VideoTests: XCTestCase {
         XCTAssertNil(CountryMap(Data("CTR1".utf8) + Data([9, 9, 9, 9, 9, 9])))
     }
 
+    func testBothTitleLinesAtBothEnds() throws {
+        var s = VideoSettings()
+        s.title = "London"
+        s.subtitle = "Two years overland"
+        func texts(_ s: VideoSettings, _ t: Double) throws -> [String] {
+            let m = try maker(s)
+            return m.scene(at: t < 0 ? m.board.duration + t : t).overlay.compactMap { if case .text(let t) = $0 { t.string } else { nil } }
+        }
+        for t in [1.5, -0.1] {
+            let shown = try texts(s, t)
+            XCTAssertTrue(shown.contains(s.title) && shown.contains(s.subtitle), "\(t)")
+        }
+        s.showTitle = false
+        XCTAssertFalse(try texts(s, -0.1).contains(s.subtitle))
+    }
+
     func testOverlandJourney() throws {
         let stops: [(String, Double, Double)] = [("London", 51.5, -0.12), ("Paris", 48.86, 2.35), ("Rome", 41.9, 12.5), ("Tunis", 36.8, 10.18), ("Algiers", 36.75, 3.06)]
         let route = try XCTUnwrap(Route(try document(stops)))

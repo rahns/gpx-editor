@@ -1,7 +1,7 @@
 {
   "name": "GPXEditor",
   "bundle_id": "com.rahns.gpxeditor",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "min_ios": "18.0",
   "commands": ["sh foundry/assets.sh", "sh foundry/widgets.sh"],
   "sources": ["App/**/*.swift", "Shared/**/*.swift", "Core/Sources/**/*.swift"],

@@ -375,8 +375,10 @@ struct OverlayLayout {
         let deep = (rows.count + across - 1) / across, line = 158 * u
         let wide = min(w - 2 * edge.side, w / h > 1.2 ? 300 * u * Double(across) : 940 * u), size = 78 * u
         let title = titled && s.showTitle ? lines(s.title, size, wide - 70 * u) : []
-        guard !rows.isEmpty || !title.isEmpty else { return }
-        let heading = Double(title.count) * size * 1.06 + (title.isEmpty ? 0 : 26 * u)
+        let second = titled && s.showTitle ? s.subtitle : ""
+        guard !rows.isEmpty || !title.isEmpty || !second.isEmpty else { return }
+        let under = Double(title.count) * size * 1.06
+        let heading = under + (second.isEmpty ? 0 : 68 * u) + (title.isEmpty && second.isEmpty ? 0 : 26 * u)
         let high = heading + Double(deep) * line + 38 * u
         let x = (w - wide) / 2, y = h - edge.bottom - high + (1 - alpha) * 30 * u
         if clear { items.append(.shade(from: y - 170 * u, to: min(y + high * 0.9, h), ink: Ink(.black, 0.62 * alpha))) }
@@ -384,6 +386,7 @@ struct OverlayLayout {
         for (i, line) in title.enumerated() {
             write(line, w / 2, y + 78 * u + Double(i) * size * 1.06, size, .heavy, Ink(ink, alpha), room: wide - 70 * u, shadow: clear)
         }
+        if !second.isEmpty { write(second, w / 2, y + under + (title.isEmpty ? 60 : 76) * u, 42 * u, .semibold, Ink(ink, 0.88 * alpha), room: wide - 70 * u, shadow: clear) }
         let column = (wide - 30 * u) / Double(across), top = y + heading + 34 * u, room = column - 24 * u
         // All the same size, whichever needs the most room.
         let big = rows.map { 66 * u * min(1, room / max(measure($0.value, 66 * u, .heavy), 1)) }.min() ?? 0
