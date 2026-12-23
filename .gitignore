@@ -1,0 +1,7 @@
+build/
+.build/
+*.xcodeproj
+*.ipa
+.DS_Store
+# Trip files are private.
+*.gpx

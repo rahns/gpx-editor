@@ -1,0 +1,44 @@
+{
+  "name": "GPXEditor",
+  "bundle_id": "com.rahns.gpxeditor",
+  "version": "0.1.0",
+  "min_ios": "18.0",
+  "commands": ["sh foundry/assets.sh"],
+  "sources": ["App/**/*.swift", "Core/Sources/**/*.swift"],
+  "frameworks": ["UIKit", "SwiftUI", "Combine", "MapKit", "CoreLocation", "UniformTypeIdentifiers"],
+  "resources": [
+    "build/assets/Assets.car:Assets.car",
+    "build/assets/AppIcon60x60@2x.png:AppIcon60x60@2x.png",
+    "build/assets/AppIcon60x60@3x.png:AppIcon60x60@3x.png"
+  ],
+  "info": {
+    "CFBundleDisplayName": "GPX Editor",
+    "UIDeviceFamily": [1],
+    "UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait"],
+    "ITSAppUsesNonExemptEncryption": false,
+    "LSSupportsOpeningDocumentsInPlace": true,
+    "CFBundleDocumentTypes": [
+      {
+        "CFBundleTypeName": "GPX File",
+        "CFBundleTypeRole": "Editor",
+        "LSHandlerRank": "Alternate",
+        "LSItemContentTypes": ["com.topografix.gpx"]
+      }
+    ],
+    "UTImportedTypeDeclarations": [
+      {
+        "UTTypeIdentifier": "com.topografix.gpx",
+        "UTTypeDescription": "GPX File",
+        "UTTypeConformsTo": ["public.xml"],
+        "UTTypeTagSpecification": {
+          "public.filename-extension": ["gpx"],
+          "public.mime-type": ["application/gpx+xml"]
+        }
+      }
+    ],
+    "CFBundleIcons": {
+      "CFBundlePrimaryIcon": { "CFBundleIconFiles": ["AppIcon60x60"], "CFBundleIconName": "AppIcon" }
+    },
+    "NSAccentColorName": "AccentColor"
+  }
+}
