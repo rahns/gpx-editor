@@ -20,6 +20,8 @@ struct RouteChoices: Equatable, Sendable {
     var marks: [UInt32: StopMark] = [:]
     /// Countries that don't count, by name.
     var hiddenCountries: Set<String> = []
+    /// Countries that count although no point says so, by name.
+    var addedCountries: Set<String> = []
     /// The part of the route shown, as fractions of its points.
     var from = 0.0
     var to = 1.0
@@ -34,6 +36,7 @@ extension RouteChoices {
         var legs: [Leg]
         var marks: [String: String]
         var countries: [String]?
+        var added: [String]?
         var from: Double
         var to: Double
     }
@@ -45,13 +48,14 @@ extension RouteChoices {
         for l in d.lists { for p in l.points where legs[p.id] != nil || marks[p.id] != nil { keys[p.id] = Self.key(p) } }
         return Saved(file: file, hidden: hiddenLists.sorted(), legs: legs.compactMap { id, l in
             keys[id].map { Saved.Leg(point: $0, model: l.model?.rawValue, seconds: l.seconds, zoom: l.zoom) }
-        }, marks: Dictionary(marks.compactMap { id, m in keys[id].map { ($0, m.rawValue) } }, uniquingKeysWith: { a, _ in a }), countries: hiddenCountries.sorted(), from: from, to: to)
+        }, marks: Dictionary(marks.compactMap { id, m in keys[id].map { ($0, m.rawValue) } }, uniquingKeysWith: { a, _ in a }), countries: hiddenCountries.sorted(), added: addedCountries.sorted(), from: from, to: to)
     }
 
     init(_ s: Saved, _ d: GPXDocument) {
         self.init()
         hiddenLists = Set(s.hidden.filter { d.lists.indices.contains($0) })
         hiddenCountries = Set(s.countries ?? [])
+        addedCountries = Set(s.added ?? [])
         from = min(max(s.from, 0), 1)
         to = min(max(s.to, from), 1)
         let legs = Dictionary(s.legs.map { ($0.point, $0) }, uniquingKeysWith: { a, _ in a })

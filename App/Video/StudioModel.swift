@@ -15,6 +15,7 @@ final class StudioModel: ObservableObject {
     @Published var choices = RouteChoices() { didSet { if choices != oldValue { choicesChanged(oldValue) } } }
     @Published private(set) var route: Route?
     private(set) var journey = Journey.none
+    private var journeyRules: Journey.Rules?
     @Published private(set) var board: Storyboard?
     @Published private(set) var making = Making.no
     @Published private(set) var sticker: UIImage?
@@ -97,21 +98,30 @@ final class StudioModel: ObservableObject {
     }
 
     /// Settings can change faster than a storyboard is made; the last one always gets made.
+    /// Every country that isn't on the route yet, by name.
+    var otherCountries: [CountryMap.Country] {
+        let there = Set(journey.visits.map(\.name))
+        return (studio?.countries.countries ?? []).filter { !there.contains($0.name) }.sorted { $0.name < $1.name }
+    }
+
     private func rebuild() {
         stale = true
         guard !building, let document else { return }
         building = true
         stale = false
-        let s = settings, c = choices, old = routeStale ? nil : route, known = journey, map = studio?.countries ?? .none
+        let s = settings, c = choices, old = routeStale ? nil : route, known = journey, knownRules = journeyRules, map = studio?.countries ?? .none
         routeStale = false
         Task {
-            let (route, journey, board) = await Task.detached(priority: .userInitiated) { () -> (Route?, Journey, Storyboard?) in
-                guard let r = old ?? Route(document, c) else { return (nil, .none, nil) }
-                let j = old == nil ? Journey(r, map) : known
-                return (r, j, Storyboard(r, c, s, j))
+            let (route, journey, rules, board) = await Task.detached(priority: .userInitiated) { () -> (Route?, Journey, Journey.Rules?, Storyboard?) in
+                guard let r = old ?? Route(document, c) else { return (nil, .none, nil, nil) }
+                let rules = Journey.Rules(r, c, overland: s.overland)
+                let j = old == nil || rules != knownRules ? Journey(r, map, rules) : known
+                return (r, j, rules, Storyboard(r, c, s, j))
             }.value
             building = false
-            if old == nil { self.route = route; self.journey = journey }
+            if old == nil { self.route = route }
+            self.journey = journey
+            journeyRules = rules
             self.board = board
             engine?.show(board.flatMap { source($0, shortSide: 540) })
             if stale { rebuild() }

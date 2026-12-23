@@ -23,7 +23,8 @@ The GPX file stays on the phone. To draw the map, the app asks Apple for map pic
 
 - Place labels that are part of Apple's hybrid, standard and muted maps can't be turned off. Satellite has none.
 - 3D terrain is made from open height data with Apple's pictures on top; it isn't Apple's own 3D view.
-- Country outlines are simplified, so a track close to a border can count a country it didn't enter. Each can be turned off.
+- A country counts when the file has a named place or a recorded point well inside it; flying over doesn't count. Outlines are
+  simplified, so check the list: any country can be turned off or added by hand.
 - There's no music: add it in Instagram.
 - Edited files: a point added between two others gets a time and elevation estimated from them, and summary data such as
   `<bounds>` isn't recalculated. Files must be UTF-8.

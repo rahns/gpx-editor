@@ -91,6 +91,38 @@ final class VideoTests: XCTestCase {
         }
     }
 
+    func testOnlyVisitedCountriesCount() throws {
+        func route(_ stops: [(Double, Double, String?)], hours: Double) throws -> Route {
+            let points = stops.enumerated().map { i, s in
+                let time = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: 1_700_000_000 + Double(i) * hours * 3600))
+                return "<trkpt lat=\"\(s.0)\" lon=\"\(s.1)\"><time>\(time)</time>\(s.2.map { "<name>\($0)</name>" } ?? "")</trkpt>"
+            }.joined()
+            return try XCTUnwrap(Route(GPXDocument(data: Data("<gpx version=\"1.1\"><trk><trkseg>\(points)</trkseg></trk></gpx>".utf8))))
+        }
+        func names(_ r: Route, _ rules: Journey.Rules? = nil) -> [String] { Journey(r, Self.countries, rules).visits.map(\.name) }
+        // Paris to Berlin: the line crosses Belgium, where there's no point.
+        let direct = try route([(48.86, 2.35, "Paris"), (52.52, 13.4, "Berlin")], hours: 12)
+        XCTAssertEqual(names(direct), ["France", "Germany"])
+        // The same with a recorded point in Belgium: by road it counts, at the speed of a plane it doesn't.
+        let stops: [(Double, Double, String?)] = [(48.86, 2.35, "Paris"), (50.5, 5.0, nil), (52.52, 13.4, "Berlin")]
+        XCTAssertEqual(names(try route(stops, hours: 6)), ["France", "Belgium", "Germany"])
+        XCTAssertEqual(names(try route(stops, hours: 0.6)), ["France", "Germany"])
+        // A point 1 km over the border isn't a visit, unless it's a place with a name.
+        XCTAssertEqual(names(try route([(48.5, 7.6, "Strasbourg"), (48.57, 7.815, nil), (48.86, 2.35, "Paris")], hours: 6)), ["France"])
+        XCTAssertEqual(names(try route([(48.5, 7.6, "Strasbourg"), (48.57, 7.815, "Kehl"), (48.86, 2.35, "Paris")], hours: 6)), ["France", "Germany"])
+        // By hand: in order when the line crosses it, at the closest place when it doesn't.
+        var c = RouteChoices()
+        c.addedCountries = ["Belgium", "Portugal"]
+        let added = Journey(direct, Self.countries, .init(direct, c))
+        XCTAssertEqual(added.visits.map(\.name).sorted(), ["Belgium", "France", "Germany", "Portugal"])
+        let belgium = try XCTUnwrap(added.visits.first { $0.name == "Belgium" })
+        XCTAssertTrue(belgium.isAdded && belgium.entered > 0 && belgium.entered < direct.metres)
+        XCTAssertEqual(added.visits.first { $0.name == "Portugal" }?.entered, 0)
+        XCTAssertEqual(Storyboard(direct, c, .init(), added).total(.countries)?.value, "4")
+        let d = try document()
+        XCTAssertEqual(RouteChoices(c.saved(d, file: "a"), d).addedCountries, c.addedCountries)
+    }
+
     func testSixtyFramesASecond() throws {
         var s = VideoSettings()
         let half = try maker(s).board

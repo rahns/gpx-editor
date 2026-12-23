@@ -8,6 +8,7 @@ struct StudioOptions: View {
     let board: Storyboard
     @State private var photo: PhotosPickerItem?
     @State private var pickingFile = false
+    @State private var addingCountry = false
     @State private var openLeg: UInt32?
 
     private var s: VideoSettings { studio.settings }
@@ -29,6 +30,7 @@ struct StudioOptions: View {
             }
         }
         .contentMargins(.top, 6, for: .scrollContent)
+        .sheet(isPresented: $addingCountry) { CountryPicker(studio: studio) }
         .sheet(isPresented: $pickingFile) {
             DocumentPicker(types: [.png, .jpeg, .heic, .image]) { url in
                 pickingFile = false
@@ -127,15 +129,24 @@ struct StudioOptions: View {
             }
         } header: { Text("The Big Numbers") } footer: { Text("At the start they make people stop scrolling. They need an opening of at least 1 second, under Speed.") }
         Section { toggle("Turn the Earth at the End", \.endTurn) }
-        if !studio.journey.visits.isEmpty {
-            Section {
-                ForEach(studio.journey.visits, id: \.country) { v in
+        Section {
+            ForEach(studio.journey.visits, id: \.country) { v in
+                if v.isAdded {
+                    HStack {
+                        Text("\(v.flag) \(v.name)")
+                        Spacer()
+                        Button("Remove", role: .destructive) { studio.choices.addedCountries.remove(v.name) }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Remove \(v.name)")
+                    }
+                } else {
                     Toggle("\(v.flag) \(v.name)", isOn: Binding(get: { !studio.choices.hiddenCountries.contains(v.name) }, set: { on in
                         if on { studio.choices.hiddenCountries.remove(v.name) } else { studio.choices.hiddenCountries.insert(v.name) }
                     }))
                 }
-            } header: { Text("Countries on the Route") } footer: { Text("Found from the points in your file. Turn off any that shouldn't count, such as one you only passed along the edge of.") }
-        }
+            }
+            Button("Add a Country", systemImage: "plus") { addingCountry = true }
+        } header: { Text("Countries You Visited") } footer: { Text("A country counts when your file has a place or a recorded point in it. Flying over it, or a line drawn across it, doesn't count. Turn off any you didn't visit. One you add appears where the route comes closest to it.") }
     }
 
     @ViewBuilder private var map: some View {
@@ -450,6 +461,34 @@ struct ValueSlider: View {
             Slider(value: Binding(get: { min(max(value, range.lowerBound), range.upperBound) }, set: { value = $0 }), in: range, step: step)
                 .accessibilityLabel(title)
                 .accessibilityValue(show(value))
+        }
+    }
+}
+
+/// Chooses a country to count although the file doesn't show it.
+private struct CountryPicker: View {
+    let studio: StudioModel
+    @State private var search = ""
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let all = studio.otherCountries
+        let found = search.isEmpty ? all : all.filter { $0.name.localizedStandardContains(search) }
+        NavigationStack {
+            List {
+                ForEach(found, id: \.name) { c in
+                    Button("\(c.flag) \(c.name)") {
+                        studio.choices.hiddenCountries.remove(c.name)
+                        studio.choices.addedCountries.insert(c.name)
+                        dismiss()
+                    }
+                    .foregroundStyle(.primary)
+                }
+            }
+            .searchable(text: $search, prompt: "Search Countries")
+            .navigationTitle("Add a Country")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
     }
 }

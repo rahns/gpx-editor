@@ -103,6 +103,8 @@ struct Journey: Sendable {
         let continent: String
         /// Metres from the start at the first border crossing.
         let entered: Double
+        /// Put in by hand.
+        let isAdded: Bool
     }
     /// Each country once, in order.
     private(set) var visits: [Visit] = []
@@ -112,12 +114,39 @@ struct Journey: Sendable {
     static let none = Journey()
     private init() {}
 
-    init(_ route: Route, _ map: CountryMap) {
+    /// What the countries depend on, besides the route itself.
+    struct Rules: Equatable, Sendable {
+        /// First points of the legs that were flown, because someone said so or because it looks like it.
+        var flown: Set<UInt32> = [], perhapsFlown: Set<UInt32> = []
+        /// By name.
+        var added: Set<String> = []
+
+        init(_ route: Route, _ choices: RouteChoices = .init(), overland: Bool = false) {
+            for l in route.legs {
+                if let own = choices.legs[l.id]?.model { if own.flies { flown.insert(l.id) } } else if l.suggested.flies, !overland { perhapsFlown.insert(l.id) }
+            }
+            added = choices.addedCountries
+        }
+    }
+
+    init(_ route: Route, _ map: CountryMap, _ rules: Rules? = nil) {
         guard !map.countries.isEmpty else { return }
-        let p = route.points
+        let rules = rules ?? Rules(route), p = route.points
         // Places seen from the air don't count, only where a flight starts and lands.
         var flown = Set<Int>()
-        for l in route.legs where l.suggested.flies && l.end - l.start > 1 { flown.formUnion((l.start + 1)..<l.end) }
+        /// Metres a second to the next point.
+        func speed(_ i: Int) -> Double? {
+            let seconds = p[i + 1].time - p[i].time
+            return seconds > 0 ? (p[i + 1].distance - p[i].distance) / seconds : nil
+        }
+        func fast(_ i: Int) -> Bool { p[i + 1].distance - p[i].distance > 5000 && (speed(i) ?? 0) > 100 }
+        func slow(_ i: Int) -> Bool { speed(i).map { $0 < 55 } ?? false }
+        for l in route.legs where l.end - l.start > 1 {
+            if rules.flown.contains(l.id) { flown.formUnion((l.start + 1)..<l.end) }
+            // A long way between two points looks like a flight, but not if it took all day.
+            if rules.perhapsFlown.contains(l.id) { flown.formUnion(((l.start + 1)..<l.end).filter { !(slow($0 - 1) && slow($0)) }) }
+        }
+        if p.count > 2 { for i in 1..<(p.count - 1) where p[i].name == nil && fast(i - 1) && fast(i) { flown.insert(i) } }
         let step = max(1, p.count / 4000), stops = Set(route.stops)
         let samples = p.indices.filter { ($0 % step == 0 || $0 == p.count - 1 || stops.contains($0)) && !flown.contains($0) }
 
@@ -126,10 +155,10 @@ struct Journey: Sendable {
             let found = map.find(p[i].x, p[i].y, last: now)
             if found != now { now = found; since = k }
             guard let c = found, !seen.contains(c) else { continue }
-            // A track along a border can wander over the rough outline; that isn't a visit.
-            let long = p[i].distance - p[samples[since]].distance > 3000, last = k == samples.count - 1
-            let far = !last && p[samples[k + 1]].distance - p[i].distance > 2000
-            guard p[i].name != nil || long || last || far else { continue }
+            // Lines between points never count, and neither does brushing along a border, where the outline is only rough:
+            // it takes a named place, an end of the trip, or a point well inside.
+            let country = map.countries[c]
+            guard p[i].name != nil || k == 0 || k == samples.count - 1 || Self.wellInside(c, map, p[i]) else { continue }
             seen.insert(c)
             // Between two places far apart, the border is somewhere on the way.
             let first = samples[since]
@@ -138,12 +167,17 @@ struct Journey: Sendable {
                 let a = p[samples[since - 1]], b = p[first]
                 if b.distance - a.distance > 2000, let f = (1..<24).first(where: { f in
                     let u = Double(f) / 24
-                    return map.countries[c].contains(SIMD2(Self.wrapped(a.x + (b.x - a.x) * u), a.y + (b.y - a.y) * u))
+                    return country.contains(SIMD2(Self.wrapped(a.x + (b.x - a.x) * u), a.y + (b.y - a.y) * u))
                 }) { entered = a.distance + (b.distance - a.distance) * Double(f) / 24 }
             }
-            let country = map.countries[c]
-            visits.append(Visit(country: c, name: country.name, flag: country.flag, continent: country.continent, entered: entered))
+            visits.append(Visit(country: c, name: country.name, flag: country.flag, continent: country.continent, entered: entered, isAdded: false))
         }
+        for c in map.countries.indices where rules.added.contains(map.countries[c].name) && !seen.contains(c) {
+            let country = map.countries[c]
+            visits.append(Visit(country: c, name: country.name, flag: country.flag, continent: country.continent,
+                                entered: Self.passing(country, p, samples), isAdded: true))
+        }
+        visits.sort { $0.entered < $1.entered }
 
         var last: Int?
         atSea = route.legs.map { l in
@@ -159,6 +193,34 @@ struct Journey: Sendable {
             }
             return wet >= 5
         }
+    }
+
+    /// Not just over the border: no other country within 2 km, or less for countries too small for that. The sea is fine.
+    private static func wellInside(_ c: Int, _ map: CountryMap, _ p: RoutePoint) -> Bool {
+        let box = map.countries[c].box, small = min(box.maxX - box.minX, box.maxY - box.minY) * 0.08
+        let d = min(2000 * Geo.mapPointsPerMetre(Geo.unproject(p.x, p.y).lat), small)
+        return [(d, 0), (-d, 0), (0, d), (0, -d)].allSatisfy { (map.find(p.x + $0.0, p.y + $0.1, last: c) ?? c) == c }
+    }
+
+    /// Metres from the start where the route's line first enters a country, or else comes closest to it.
+    private static func passing(_ c: CountryMap.Country, _ p: [RoutePoint], _ samples: [Int]) -> Double {
+        for (i, j) in zip(samples, samples.dropFirst()) {
+            let a = p[i], b = p[j], n = min(200, max(1, Int((b.distance - a.distance) / 10_000)))
+            for k in 0...n {
+                let u = Double(k) / Double(n)
+                if c.contains(SIMD2(wrapped(a.x + (b.x - a.x) * u), a.y + (b.y - a.y) * u)) { return a.distance + (b.distance - a.distance) * u }
+            }
+        }
+        var best = (gap: Double.infinity, metres: 0.0)
+        let edge = stride(from: 0, to: c.points.count, by: max(1, c.points.count / 300)).map { c.points[$0] }
+        for k in stride(from: 0, to: samples.count, by: max(1, samples.count / 600)) {
+            let q = p[samples[k]], x = wrapped(q.x)
+            for e in edge {
+                let across = abs(e.x - x), dx = min(across, Geo.world - across), dy = e.y - q.y
+                if dx * dx + dy * dy < best.gap { best = (dx * dx + dy * dy, q.distance) }
+            }
+        }
+        return best.metres
     }
 
     private static func wrapped(_ x: Double) -> Double { x - (x / Geo.world).rounded(.down) * Geo.world }
