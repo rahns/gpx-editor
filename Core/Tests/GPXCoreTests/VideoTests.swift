@@ -35,6 +35,29 @@ final class VideoTests: XCTestCase {
         XCTAssertNil(CountryMap(Data("CTR1".utf8) + Data([9, 9, 9, 9, 9, 9])))
     }
 
+    /// A long way, twenty places close together, and a long way again.
+    func testSameSpeedEverywhere() throws {
+        let stops = [("A", 40.0, 0.0), ("B", 40.0, 40.0)] + (1...20).map { ("C\($0)", 40.0, 40 + Double($0) * 0.1) } + [("D", 40.0, 82.0)]
+        let points = stops.enumerated().map { i, s in
+            "<trkpt lat=\"\(s.1)\" lon=\"\(s.2)\"><time>2024-01-\(i < 9 ? "0" : "")\(i + 1)T10:00:00Z</time><name>\(s.0)</name></trkpt>"
+        }.joined()
+        let file = try GPXDocument(data: Data("<gpx version=\"1.1\"><trk><trkseg>\(points)</trkseg></trk></gpx>".utf8))
+        let route = try XCTUnwrap(Route(file))
+        XCTAssertGreaterThan(route.legs.count, 15)
+        var s = VideoSettings()
+        s.travel = 30
+        s.stopHold = 0
+        func times(_ t: VideoSettings.Timing) -> [Double] { s.timing = t; return Storyboard(route, .init(), s).legTimes }
+        let steady = times(.steady), speeds = zip(route.legs, steady).map { $0.metres / $1 }
+        XCTAssertEqual(steady.reduce(0, +), 30, accuracy: 0.01)
+        XCTAssertLessThan(try XCTUnwrap(speeds.max()) / XCTUnwrap(speeds.min()), 1.001)
+        // The others share the time out in their own way.
+        let near = { (t: [Double]) in t.dropFirst().dropLast().reduce(0, +) }
+        let balanced = near(times(.balanced)), equal = near(times(.equalLegs))
+        XCTAssertGreaterThan(balanced, near(steady) * 3)
+        XCTAssertGreaterThan(equal, balanced * 1.3)
+    }
+
     func testBothTitleLinesAtBothEnds() throws {
         var s = VideoSettings()
         s.title = "London"

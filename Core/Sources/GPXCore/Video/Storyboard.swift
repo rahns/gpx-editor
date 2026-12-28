@@ -185,8 +185,9 @@ struct Storyboard: Sendable {
             }
             weights[i] = w
         }
-        // No leg is so short that it can't be seen, unless there are too many to allow that.
-        let least = min(0.4, total / Double(max(moving.count, 1)) * 0.5)
+        // When balanced, no leg is so short that it can't be seen, unless there are too many to allow that. The same speed or the
+        // recorded one wouldn't be that any more: many short legs in a row would crawl, and the rest rush to make up for it.
+        let least = s.timing == .balanced ? min(0.4, total / Double(max(moving.count, 1)) * 0.25) : 0
         let sum = weights.reduce(0, +)
         guard sum > 0 else { return weights }
         var times = weights.map { $0 > 0 ? max($0 / sum * total, least) : 0 }

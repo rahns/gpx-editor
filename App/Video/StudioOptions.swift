@@ -237,8 +237,13 @@ struct StudioOptions: View {
 
     @ViewBuilder private var speed: some View {
         Section {
-            slide("Travel Time", \.travel, 3...180, step: 1, Self.seconds)
             pick("Speed", \.timing)
+        } footer: {
+            Text(s.timing.explanation + (s.stopHold > 0 && s.timing == .steady ? " It still pauses at stops: set Pause at Stops to 0 to run straight through." : "")
+                + (studio.choices.legs.values.contains { $0.seconds != nil } ? " Stretches with a time of their own keep it." : ""))
+        }
+        Section {
+            slide("Travel Time", \.travel, 3...180, step: 1, Self.seconds)
             slide("Pause at Stops", \.stopHold, 0...5, step: 0.05) { String(format: "%.2f s", $0) }
             slide("Opening", \.intro, 0...8, step: 0.5, Self.seconds)
             slide("Ending", \.outro, 0...10, step: 0.5, Self.seconds)

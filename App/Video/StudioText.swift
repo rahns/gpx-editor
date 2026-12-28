@@ -52,6 +52,15 @@ extension VideoSettings.Timing: Titled {
         case .equalLegs: "Same Time per Stretch"
         }
     }
+
+    var explanation: String {
+        switch self {
+        case .balanced: "Long stretches go faster than short ones, so short ones can be seen too."
+        case .steady: "Every kilometre takes the same time, however many points there are."
+        case .recorded: "Faster and slower as in the file, without the time spent standing still."
+        case .equalLegs: "Every stretch between two points takes the same time, so it's slow where points are close together."
+        }
+    }
 }
 
 extension VideoSettings.CameraMode: Titled {
