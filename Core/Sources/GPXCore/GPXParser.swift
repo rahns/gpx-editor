@@ -199,9 +199,10 @@ struct GPXScanner {
 }
 
 extension GPXDocument {
-    init(data: Data) throws { try self.init(bytes: [UInt8](data)) }
+    /// `allowingEmpty` is for the app's own files: a new project has a track without points.
+    init(data: Data, allowingEmpty: Bool = false) throws { try self.init(bytes: [UInt8](data), allowingEmpty: allowingEmpty) }
 
-    init(bytes: [UInt8]) throws {
+    init(bytes: [UInt8], allowingEmpty: Bool = false) throws {
         guard !bytes.isEmpty else { throw GPXError.empty }
         guard bytes.count < Int(Int32.max) else { throw GPXError.tooLarge }
         if bytes.starts(with: [0xFF, 0xFE]) || bytes.starts(with: [0xFE, 0xFF]) { throw GPXError.encoding }
@@ -215,6 +216,8 @@ extension GPXDocument {
         var spans: [Range<Int>] = []
         var names: [UInt32: String] = [:]
         var nextID: UInt32 = 0
+        /// The first track segment, in case no points turn up anywhere.
+        var segmentStart: (at: Int, tag: String, title: String)?
 
         try bytes.withUnsafeBufferPointer { buffer in
             let s = GPXScanner(b: buffer)
@@ -257,6 +260,10 @@ extension GPXDocument {
                             inRoute = true; routeCount += 1; title = "Route \(routeCount)"
                         } else if s.equal(t.local, "trkseg") {
                             segment += 1
+                            if inTrack, segmentStart == nil {
+                                let prefix = s.string(t.name.lowerBound..<t.local.lowerBound)
+                                segmentStart = (t.end, prefix + "trkpt", title)
+                            }
                         } else if depth == 1, inTrack || inRoute, s.equal(t.local, "name"),
                                   let close = try s.nextTag(from: t.end), close.closing {
                             let text = XMLText.decode(s.string(t.end..<close.start))
@@ -298,7 +305,11 @@ extension GPXDocument {
             guard sawRoot else { throw GPXError.notGPX }
             guard closedRoot else { throw GPXError.truncated }
         }
-        guard nextID > 0 else { throw GPXError.noPoints }
+        if nextID == 0 {
+            guard allowingEmpty, let segmentStart else { throw GPXError.noPoints }
+            lists = [PointList(kind: .track, tag: segmentStart.tag, title: segmentStart.title, points: [])]
+            spans = [segmentStart.at..<segmentStart.at]
+        }
 
         var pieces: [Piece] = []
         var at = 0

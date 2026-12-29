@@ -73,7 +73,7 @@ struct ContentView: View {
             PointEditorView(model: model, studio: studio, project: project)
         } else {
             WelcomeView(studio: studio, busy: model.busy, symbol: "point.topleft.down.to.point.bottomright.curvepath", title: "Edit a GPX file",
-                        text: "Open a file to see its points on a map, then move, add, change or delete them.", project: project)
+                        text: "Open a file to see its points on a map, then move, add, change or delete them. Or start blank and tap your route onto the map.", project: project) { half = .points }
         }
     }
 
@@ -82,7 +82,7 @@ struct ContentView: View {
             StudioView(studio: studio, fileName: model.fileName, waiting: changed, project: project, editPoints: { half = .points })
         } else {
             WelcomeView(studio: studio, busy: model.busy, symbol: "globe.europe.africa.fill", title: "Turn your trip into a reel",
-                        text: "Open a GPX file from Polarsteps, Strava, Garmin or any other app and watch your route come alive.", project: project)
+                        text: "Open a GPX file from Polarsteps, Strava, Garmin or any other app and watch your route come alive. Or start blank and tap your route onto the map.", project: project) { half = .points }
         }
     }
 }
@@ -95,6 +95,8 @@ private struct WelcomeView: View {
     let title: String
     let text: String
     let project: ProjectModel
+    /// The points of a blank project are added in the other half.
+    let toPoints: () -> Void
     @State private var showingAbout = false
 
     var body: some View {
@@ -106,6 +108,8 @@ private struct WelcomeView: View {
                 Button { project.open(.openGPX) } label: { Text("Open GPX File").font(.headline).frame(minWidth: 200) }
                     .buttonStyle(.borderedProminent).controlSize(.large)
                 Button { project.open(.openProject) } label: { Text("Open Project").font(.headline).frame(minWidth: 200) }
+                    .buttonStyle(.bordered).controlSize(.large)
+                Button { project.blank(); toPoints() } label: { Text("Start Blank").font(.headline).frame(minWidth: 200) }
                     .buttonStyle(.bordered).controlSize(.large)
                 Button("About") { showingAbout = true }.font(.subheadline).padding(.top, 4)
             }

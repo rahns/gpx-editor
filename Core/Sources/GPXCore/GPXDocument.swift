@@ -83,6 +83,21 @@ struct GPXDocument: Sendable {
     var links: [UInt32: UInt32]
     var nextID: UInt32
 
+    /// A track without any points, to start from scratch.
+    static func blank() throws -> GPXDocument {
+        try GPXDocument(bytes: Array("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <gpx version="1.1" creator="GPX to Reel" xmlns="http://www.topografix.com/GPX/1/1">
+          <trk>
+            <name>New Trip</name>
+            <trkseg>
+            </trkseg>
+          </trk>
+        </gpx>
+
+        """.utf8), allowingEmpty: true)
+    }
+
     var pointCount: Int {
         lists.reduce(0) { $0 + $1.points.count { !$0.flags.contains(.linkedCopy) } }
     }

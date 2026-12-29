@@ -4,6 +4,35 @@ import XCTest
 final class ProjectTests: XCTestCase {
     private func open(_ s: String) throws -> GPXDocument { try GPXDocument(data: Data(s.utf8)) }
 
+    /// Started without a file: kept while it's empty, and a proper GPX file once there are points.
+    func testBlankProject() throws {
+        let blank = try GPXDocument.blank()
+        XCTAssertEqual(blank.pointCount, 0)
+        XCTAssertNil(Route(blank))
+        let empty = Data(try blank.serialized())
+        XCTAssertThrowsError(try GPXDocument(data: empty))
+        XCTAssertEqual(try GPXDocument(data: empty, allowingEmpty: true).lists.count, 1)
+
+        var e = GPXEditor(try GPXDocument(data: empty, allowingEmpty: true))
+        for (i, c) in [(51.5, -0.12), (48.86, 2.35), (41.9, 12.5)].enumerated() { XCTAssertNotNil(e.insert(list: 0, at: i, lat: c.0, lon: c.1)) }
+        let ref = PointRef(list: 0, index: 1), p = try XCTUnwrap(e[ref])
+        e.update(ref, PointValues(lat: p.lat, lon: p.lon, elevation: p.elevation, time: p.time, name: "Paris"))
+        let bytes = try e.document.serialized(), text = String(decoding: bytes, as: UTF8.self)
+        XCTAssertTrue(text.contains("<trkseg>\n      <trkpt lat=\"51.5\" lon=\"-0.12\"></trkpt>\n      <trkpt"), text)
+        let again = try GPXDocument(bytes: bytes)
+        XCTAssertEqual(again.lists.count, 1)
+        XCTAssertEqual(again.lists[0].title, "New Trip")
+        XCTAssertEqual(again.lists[0].points.map { again.name(of: $0) }, [nil, "Paris", nil])
+        XCTAssertEqual(try XCTUnwrap(Route(again)).legs.count, 2)
+
+        // Everything taken away again, also after it was read from a file.
+        for _ in 0..<4 { e.undo() }
+        XCTAssertEqual(Data(try e.document.serialized()), empty)
+        var f = GPXEditor(again)
+        f.delete([0: [0, 1, 2]])
+        XCTAssertEqual(try GPXDocument(bytes: f.document.serialized(), allowingEmpty: true).pointCount, 0)
+    }
+
     func testProjectComesBackWhole() throws {
         let d = try open(polarsteps), stop = d.lists[1].points[1].id
         var s = VideoSettings(), c = RouteChoices()

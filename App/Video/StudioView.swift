@@ -47,11 +47,11 @@ struct StudioView: View {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if studio.route == nil, studio.choices.hiddenLists.isEmpty {
                     ContentUnavailableView {
-                        Label("No Route in This File", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                        Label("No Route Yet", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
                     } description: {
                         Text("A video needs at least two points.")
                     } actions: {
-                        Button("Edit Points", action: editPoints).buttonStyle(.borderedProminent)
+                        Button("Add Points", action: editPoints).buttonStyle(.borderedProminent)
                     }
                 } else {
                     ContentUnavailableView {

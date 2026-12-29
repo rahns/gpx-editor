@@ -58,6 +58,8 @@ final class StudioModel: ObservableObject {
     private var fileNumber = 0
     /// Changes made by the app itself aren't something to undo.
     private var quietly = false
+    /// Started without a route: the video's length and pauses go on fitting it as it grows, until something is changed by hand.
+    private var growing = false
 
     private static let settingsKey = "videoSettings", choicesKey = "videoChoices", lookKey = "videoLook"
     private static var stickerFile: URL {
@@ -141,6 +143,17 @@ final class StudioModel: ObservableObject {
             }
             quietly = false
             history = .init()
+            growing = Route(d) == nil
+        } else if growing, let r = Route(d) {
+            if history.canUndo || history.canRedo { growing = false } else {
+                var s = settings
+                s.suit(r)
+                // Only a title someone typed.
+                s.title = settings.title
+                quietly = true
+                if s != settings { settings = s }
+                quietly = false
+            }
         }
         routeStale = true
         rebuild()
@@ -161,6 +174,7 @@ final class StudioModel: ObservableObject {
         saveTask?.cancel()
         fileNumber += 1
         document = nil
+        growing = false
         fileName = ""
         route = nil
         board = nil
@@ -190,6 +204,7 @@ final class StudioModel: ObservableObject {
         look = p.look
         choices = RouteChoices(p.choices, d)
         quietly = false
+        growing = Route(d) == nil
         history = .init()
         saveNow()
         routeStale = true

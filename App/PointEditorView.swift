@@ -59,6 +59,7 @@ struct PointEditorView: View {
                 icon("Redo", "arrow.uturn.forward") { model.redo() }
                     .disabled(model.editor?.redoLabel == nil)
                 icon("Share GPX", "square.and.arrow.up") { model.prepareExport() }
+                    .disabled(!model.hasPoints)
             }
             .background(.regularMaterial, in: .rect(cornerRadius: 14))
         }
@@ -75,14 +76,14 @@ struct PointEditorView: View {
     @ViewBuilder private var bottom: some View {
         switch model.mode {
         case .adding:
-            prompt("Tap the map to add points", "Drag the last one to adjust it.", button: "Done") { model.mode = .browse }
+            prompt("Tap the map to add points", model.hasPoints ? "Drag the last one to adjust it." : "Start where your trip began.", button: "Done") { model.mode = .browse }
         case .area:
             prompt("Drag across the map to select points", nil, button: "Cancel") { model.mode = .browse }
         case .rangeEnd:
             prompt("Tap the last point of the range", "Everything between is selected.", button: "Cancel") { model.mode = .browse }
         case .browse:
             switch model.selection {
-            case .none: tools
+            case .none: if model.hasPoints || !model.canAddToEnd { tools } else { firstCard }
             case .point: if let s = model.selectedPoint { pointCard(s.ref, s.point) }
             case .place: placeCard
             case .many(let m): manyCard(m.values.reduce(0) { $0 + $1.count })
@@ -93,10 +94,15 @@ struct PointEditorView: View {
     private var tools: some View {
         HStack(spacing: 0) {
             action("Points", "list.bullet") { showingList = true }
+            if model.canAddToEnd { action("Add", "plus") { model.addToEnd() } }
             action("Select Area", "rectangle.dashed") { model.mode = .area }
             action("Show All", "arrow.up.left.and.arrow.down.right") { model.look(at: .everything) }
         }
         .modifier(Card())
+    }
+
+    private var firstCard: some View {
+        prompt("No points yet", "Tap them onto the map, one after another.", button: "Add Points") { model.addToEnd() }
     }
 
     private func pointCard(_ ref: PointRef, _ p: GPXPoint) -> some View {

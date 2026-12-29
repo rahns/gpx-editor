@@ -51,7 +51,7 @@ final class SessionStore: @unchecked Sendable {
     }
 
     func load() -> (GPXEditor, Info)? {
-        guard let data = try? Data(contentsOf: file), let document = try? GPXDocument(data: data) else { return nil }
+        guard let data = try? Data(contentsOf: file), let document = try? GPXDocument(data: data, allowingEmpty: true) else { return nil }
         let info = (try? Data(contentsOf: infoFile)).flatMap { try? JSONDecoder().decode(Info.self, from: $0) }
             ?? Info(fileName: "Recovered.gpx", hasUnexportedChanges: true, estimated: [])
         var editor = GPXEditor(document)

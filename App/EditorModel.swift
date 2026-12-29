@@ -67,6 +67,15 @@ final class EditorModel: ObservableObject {
         save()
     }
 
+    static let blankName = "New Trip.gpx"
+
+    /// A project without a file: ready for the first tap on the map.
+    func openBlank() throws {
+        let document = try GPXDocument.blank()
+        open(GPXEditor(document), document.lists.map(ListGeometry.init), name: Self.blankName)
+        addToEnd()
+    }
+
     /// Nothing open any more.
     func clear() {
         saveTask?.cancel()
@@ -186,6 +195,17 @@ final class EditorModel: ObservableObject {
         mode = .adding(list: ref.list, index: after ? ref.index + 1 : ref.index, forward: after)
     }
 
+    /// The line that `addToEnd` goes on with.
+    private var lastLine: Int? { document?.lists.lastIndex { $0.isLine } }
+    var canAddToEnd: Bool { lastLine != nil }
+    var hasPoints: Bool { document?.lists.contains { !$0.points.isEmpty } ?? false }
+
+    func addToEnd() {
+        guard let document, let l = lastLine else { return }
+        selection = .none
+        mode = .adding(list: l, index: document.lists[l].points.count, forward: true)
+    }
+
     func deleteSelected() {
         switch selection {
         case .point(let ref): delete([ref.list: [ref.index]])
@@ -255,6 +275,7 @@ final class EditorModel: ObservableObject {
     }
 
     var exportName: String {
+        if fileName == Self.blankName { return fileName }
         let base = (fileName as NSString).deletingPathExtension
         return (base.hasSuffix("-edited") ? base : base + "-edited") + ".gpx"
     }
@@ -273,6 +294,7 @@ final class EditorModel: ObservableObject {
     /// Writes the file somewhere it can be shared or saved from. Nil if that failed, after saying so.
     func makeFile() async -> URL? {
         guard let document, !busy else { return nil }
+        guard hasPoints else { message = "There are no points to save yet."; return nil }
         busy = true
         defer { busy = false }
         let name = exportName

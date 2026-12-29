@@ -20,7 +20,7 @@ extension GPXDocument {
     private func write(_ list: PointList, _ s: GPXScanner, into out: inout [UInt8]) throws {
         // New points take the indentation of the point before them.
         let firstOriginal = list.points.first { !$0.isNew }
-        var indent = firstOriginal.map { whitespace(s, Int($0.gap)..<Int($0.start)) } ?? []
+        var indent = firstOriginal.map { whitespace(s, Int($0.gap)..<Int($0.start)) } ?? Array("\n      ".utf8)
         // Neighbouring untouched points are copied in one go.
         var run = 0..<0
         for p in list.points {

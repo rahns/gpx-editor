@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 /// work without asking.
 @MainActor
 final class ProjectModel: ObservableObject {
-    enum Next: Equatable { case new, open(URL) }
+    enum Next: Equatable { case new, blank, open(URL) }
 
     enum Sheet: Identifiable {
         case openGPX, openProject, saveGPX(URL), saveProject(URL)
@@ -47,7 +47,8 @@ final class ProjectModel: ObservableObject {
 
     private func touched() { if isSaved { isSaved = false } }
 
-    var isEmpty: Bool { editor.document == nil }
+    /// Nothing that could be lost: no file, or a blank project nobody did anything in.
+    var isEmpty: Bool { editor.document == nil || !editor.hasPoints && editor.editor?.undoLabel == nil && editor.editor?.redoLabel == nil }
 
     func start() async {
         guard !started else { return }
@@ -67,6 +68,8 @@ final class ProjectModel: ObservableObject {
     // MARK: What the menus do
 
     func new() { request(.new) }
+    /// Without a file: the points are added on the map.
+    func blank() { request(.blank) }
     func open(_ s: Sheet) {
         studio.pause()
         sheet = s
@@ -166,6 +169,11 @@ final class ProjectModel: ObservableObject {
             studio.clear(settings: true)
             name = ""
             isSaved = false
+        case .blank:
+            studio.clear(settings: true)
+            name = ""
+            isSaved = false
+            do { try editor.openBlank() } catch { editor.message = "Couldn't start a blank project. \(error.localizedDescription)" }
         case .open(let url): Task { await load(url) }
         }
     }
@@ -185,7 +193,7 @@ final class ProjectModel: ObservableObject {
             let o = try await Task.detached { () -> Opened in
                 let data = try Self.read(url)
                 let project = Project.isProject(data) ? try Project(data) : nil
-                var e = GPXEditor(try GPXDocument(data: project?.gpx ?? data))
+                var e = GPXEditor(try GPXDocument(data: project?.gpx ?? data, allowingEmpty: project != nil))
                 if let project {
                     // Only those that are there, should the file have been changed by something else.
                     e.markEstimated(project.estimated.filter { $0.count == 2 }.map { PointRef(list: $0[0], index: $0[1]) }.filter { e[$0] != nil })
