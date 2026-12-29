@@ -88,7 +88,7 @@ struct GPXEditor: Sendable {
     /// Adds a point so that it ends up at `index`. Between two points its time and elevation are worked out
     /// from how far along it sits; at either end of the line they're left empty.
     @discardableResult
-    mutating func insert(list l: Int, at index: Int, lat: Double, lon: Double) -> PointRef? {
+    mutating func insert(list l: Int, at index: Int, lat: Double, lon: Double, name: String? = nil) -> PointRef? {
         guard document.lists.indices.contains(l), (0...document.lists[l].points.count).contains(index) else { return nil }
         let points = document.lists[l].points
         let before = index > 0 ? points[index - 1] : nil
@@ -107,6 +107,7 @@ struct GPXEditor: Sendable {
             }
         }
         var changes: [Change] = []
+        var named = new.id
         // If a neighbour is stored as a waypoint too, the new stop is as well.
         if document.lists[l].isLine,
            let (at, offset) = before.flatMap({ linkedCopy(of: $0) }).map({ ($0.0, 1) })
@@ -115,13 +116,55 @@ struct GPXEditor: Sendable {
             copy.id = document.nextID
             document.nextID += 1
             copy.flags.insert(.linkedCopy)
+            // As in `update`: a linked stop's name lives on its waypoint.
+            named = copy.id
             document.links[new.id] = copy.id
             document.links[copy.id] = new.id
             changes.append(.insert(list: at.list, indices: [at.index + offset], points: [copy]))
         }
         changes.append(.insert(list: l, indices: [index], points: [new]))
+        if let name { changes.append(.name(named, old: nil, new: name)) }
         commit("Add Point", changes)
         return PointRef(list: l, index: index)
+    }
+
+    /// Replaces everything between two points of a line with `path`. Undone together with the edit that led to it, if that
+    /// was the last one: `revision` as it was right after.
+    @discardableResult
+    mutating func setPath(from a: UInt32, to b: UInt32, _ path: [(lat: Double, lon: Double)], after edit: Int) -> Path.Change? {
+        guard let (l, from, to) = document.stretch(a, b) else { return nil }
+        let start = document.lists[l].points[from], end = document.lists[l].points[to]
+        var along: [Double] = [], sum = 0.0, last = (lat: start.lat, lon: start.lon)
+        for c in path + [(end.lat, end.lon)] {
+            sum += Geo.distance(last.lat, last.lon, c.lat, c.lon)
+            along.append(sum)
+            last = c
+        }
+        let first = document.nextID
+        var new: [GPXPoint] = []
+        for (i, c) in path.enumerated() {
+            var p = GPXPoint(id: document.nextID, lat: c.lat, lon: c.lon)
+            document.nextID += 1
+            let f = sum > 0 ? along[i] / sum : 0
+            p.elevation = start.elevation + (end.elevation - start.elevation) * f
+            p.time = start.time + (end.time - start.time) * f
+            if !p.time.isNaN {
+                p.time = (p.time * 1000).rounded() / 1000
+                p.flags.insert(.timeEstimated)
+            }
+            new.append(p)
+        }
+        var changes: [Change] = []
+        let old = Array(from + 1..<to)
+        if !old.isEmpty { changes.append(.remove(list: l, indices: old, points: old.map { document.lists[l].points[$0] })) }
+        if !new.isEmpty { changes.append(.insert(list: l, indices: Array(from + 1...from + new.count), points: new)) }
+        let joins = revision == edit && !undoStack.isEmpty
+        commit("Follow Road", changes)
+        if joins, !changes.isEmpty {
+            undoStack.removeLast()
+            undoStack[undoStack.count - 1].changes += changes
+        }
+        return Path.Change(list: l, from: from, to: to, ids: first..<document.nextID)
     }
 
     /// Deletes points, given as ascending indices per list, along with their linked waypoints.

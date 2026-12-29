@@ -33,6 +33,55 @@ final class ProjectTests: XCTestCase {
         XCTAssertEqual(try GPXDocument(bytes: f.document.serialized(), allowingEmpty: true).pointCount, 0)
     }
 
+    func testPathBetweenPoints() throws {
+        var e = GPXEditor(try GPXDocument.blank())
+        e.insert(list: 0, at: 0, lat: 0, lon: 0, name: "Start & go")
+        e.insert(list: 0, at: 1, lat: 0, lon: 3)
+        let ids = e.document.lists[0].points.map(\.id), before = try e.document.serialized()
+        // Joined to the edit that led to it.
+        let c = try XCTUnwrap(e.setPath(from: ids[0], to: ids[1], [(1, 1), (1, 2)], after: e.revision))
+        XCTAssertEqual(e.document.lists[0].points.map(\.lon), [0, 1, 2, 3])
+        XCTAssertEqual([0, 1].map(c.moved), [0, 3])
+        XCTAssertEqual(e.undoStack.count, 2)
+        // Another way instead, on its own as something else came between.
+        let d = try XCTUnwrap(e.setPath(from: ids[0], to: ids[1], [(2, 1.5)], after: 0))
+        XCTAssertEqual(e.document.lists[0].points.map(\.lon), [0, 1.5, 3])
+        XCTAssertEqual([0, 1, 2, 3].map(d.moved), [0, nil, nil, 2])
+        XCTAssertEqual(e.undoStack.count, 3)
+        let near = e.document.neighbours(of: 0, in: 0, skipping: Set(d.ids))
+        XCTAssertNil(near.before)
+        XCTAssertEqual(near.after, 2)
+        e.undo()
+        XCTAssertEqual(e.document.lists[0].points.map(\.lon), [0, 1, 2, 3])
+        e.undo()
+        XCTAssertEqual(e.document.lists[0].points.map(\.id), [ids[0]])
+        XCTAssertNil(e.setPath(from: ids[0], to: ids[1], [], after: 0))
+        e.redo()
+        XCTAssertEqual(e.document.lists[0].points.map(\.lon), [0, 1, 2, 3])
+        XCTAssertNotNil(e.setPath(from: ids[0], to: ids[1], [], after: 0))
+        XCTAssertEqual(try e.document.serialized(), before)
+        XCTAssertEqual(try GPXDocument(bytes: before).names.values.first, "Start & go")
+    }
+
+    func testPathFillsInTimesAndLeavesOutStraightPoints() throws {
+        var e = GPXEditor(try open(polarsteps))
+        let l = try XCTUnwrap(e.document.lists.firstIndex { $0.isLine }), p = e.document.lists[l].points, count = e.document.pointCount
+        e.setPath(from: p[0].id, to: p[1].id, [((p[0].lat + p[1].lat) / 2, (p[0].lon + p[1].lon) / 2)], after: 0)
+        let mid = e.document.lists[l].points[1]
+        XCTAssertEqual(mid.time, (p[0].time + p[1].time) / 2, accuracy: abs(p[1].time - p[0].time) * 0.02)
+        XCTAssertTrue(mid.flags.contains(.timeEstimated))
+        // Not a stop, so no waypoint either.
+        XCTAssertEqual(e.document.pointCount, count + 1)
+        // A new stop's name goes on its waypoint.
+        let at = e.document.lists[l].points.count, ref = try XCTUnwrap(e.insert(list: l, at: at, lat: 50, lon: 5, name: "Liège"))
+        XCTAssertEqual(e.document.name(of: try XCTUnwrap(e[ref])), "Liège")
+
+        let line = (0...1000).map { (lat: 50.0, lon: 5 + Double($0) / 10_000) } + [(lat: 50.1, lon: 5.1)]
+        XCTAssertEqual(Path.simplified(line).map(\.lon), [5, 5.1, 5.1])
+        let bend = (0...1000).map { (lat: 50 + 0.1 * sin(Double($0) / 100), lon: 5 + Double($0) / 10_000) }
+        XCTAssertTrue((20...200).contains(Path.simplified(bend).count))
+    }
+
     func testProjectComesBackWhole() throws {
         let d = try open(polarsteps), stop = d.lists[1].points[1].id
         var s = VideoSettings(), c = RouteChoices()

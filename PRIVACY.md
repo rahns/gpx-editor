@@ -1,6 +1,6 @@
 # GPX to Reel: Privacy Policy
 
-Last updated: 23 December 2026
+Last updated: 29 December 2026
 
 GPX to Reel has no accounts, no adverts, no analytics and no tracking. The developer doesn't receive your files, your routes or
 your videos.
@@ -17,10 +17,13 @@ The app never asks for your location. It only knows the places in the files you 
 **Maps from Apple.** To show the map, the app asks Apple for pictures of the areas your route goes through. What Apple does with
 these requests is covered by [Apple's privacy policy](https://www.apple.com/legal/privacy/).
 
+**Searches and roads from Apple.** If you search for a place, what you type goes to Apple. If you let new points follow roads or
+trails, Apple gets the two points to find the way between. Neither happens unless you use them.
+
 **Heights of the land from Amazon.** For the 3D landscape, and for the elevation profile of a file without elevations, the app
 downloads heights from an open collection on Amazon's servers. See [Amazon Web Services' privacy notice](https://aws.amazon.com/privacy/).
 
-Neither is sent your GPX file or your name. As with any download, they can see your internet address and which areas were
+Neither company is sent your GPX file or your name. As with any download, they can see your internet address and which areas were
 asked for, and so roughly where your route goes. The developer sees none of this.
 
 ## Maps kept on your phone

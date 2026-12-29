@@ -42,6 +42,21 @@ final class EditorModel: ObservableObject {
     @Published var export: Export?
     @AppStorage("satellite") var satellite = false
 
+    /// New points are joined along roads or trails instead of straight.
+    @AppStorage("followRoads") var follows = false
+    @AppStorage("followBy") var travel = Travel.car
+    @Published private(set) var isFollowing = false
+    /// Why the last stretch is a straight line after all.
+    @Published private(set) var followNote: String?
+
+    private struct Stretch: Hashable { var from, to: UInt32 }
+    /// How the way from one point to the next was found, for as long as the file is open.
+    private var followed: [Stretch: Travel] = [:]
+    /// The points in between that nobody put there by hand; only these ever make way for another road.
+    private var pathPoints: Set<UInt32> = []
+    private var waiting: [(stretch: Stretch, edit: Int)] = []
+    private var followTask: Task<Void, Never>?
+
     private let store = SessionStore()
     private var saveTask: Task<Void, Never>?
 
@@ -80,6 +95,7 @@ final class EditorModel: ObservableObject {
     func clear() {
         saveTask?.cancel()
         saveTask = nil
+        forgetRoads()
         editor = nil
         geometry = []
         fileName = ""
@@ -92,6 +108,7 @@ final class EditorModel: ObservableObject {
     }
 
     private func show(_ editor: GPXEditor, _ geometry: [ListGeometry], name: String, unexported: Bool) {
+        forgetRoads()
         self.editor = editor
         self.geometry = geometry
         fileName = name
@@ -130,11 +147,9 @@ final class EditorModel: ObservableObject {
         guard let editor else { return }
         switch mode {
         case .area: break
-        case .adding(let l, let index, let forward):
-            let c = Self.rounded(Geo.unproject(x, y))
-            edit { $0.insert(list: l, at: index, lat: c.lat, lon: c.lon).map { _ in [] } ?? [] }
-            selection = .point(PointRef(list: l, index: index))
-            mode = .adding(list: l, index: forward ? index + 1 : index, forward: forward)
+        case .adding:
+            let c = Geo.unproject(x, y)
+            add(c.lat, c.lon, name: nil)
         case .rangeEnd(let from):
             guard let hit = geometry[from.list].nearestPoint(x, y, within: reach) else { return }
             select(from: from, to: hit.index)
@@ -180,9 +195,135 @@ final class EditorModel: ObservableObject {
         guard let ref = selectedPoint?.ref else { return }
         let c = Self.rounded((lat, lon))
         edit { $0.move(ref, lat: c.lat, lon: c.lon) }
+        moved(ref)
     }
 
-    func update(_ ref: PointRef, _ v: PointValues) { edit { $0.update(ref, v) } }
+    func update(_ ref: PointRef, _ v: PointValues) {
+        let before = editor?[ref]
+        edit { $0.update(ref, v) }
+        if let before, let p = editor?[ref] {
+            pathPoints.remove(p.id)
+            if before.lat != p.lat || before.lon != p.lon { moved(ref) }
+        }
+    }
+
+    /// Adds a point where `mode` says the next one goes.
+    private func add(_ lat: Double, _ lon: Double, name: String?) {
+        guard case .adding(let l, let index, let forward) = mode else { return }
+        let c = Self.rounded((lat, lon))
+        edit { $0.insert(list: l, at: index, lat: c.lat, lon: c.lon, name: name).map { _ in [] } ?? [] }
+        selection = .point(PointRef(list: l, index: index))
+        mode = .adding(list: l, index: forward ? index + 1 : index, forward: forward)
+        followNote = nil
+        guard follows, let document, let id = editor?[PointRef(list: l, index: index)]?.id else { return }
+        let points = document.lists[l].points
+        let near = document.neighbours(of: index, in: l, skipping: pathPoints)
+        // In the middle of a road that was filled in, both halves are found again.
+        let inside = (near.before ?? index - 1) != index - 1 || (near.after ?? index + 1) != index + 1
+        if let b = near.before, forward || inside { follow(points[b].id, id, by: travel) }
+        if let a = near.after, !forward || inside { follow(id, points[a].id, by: travel) }
+    }
+
+    /// A place that was searched for.
+    func add(_ place: Place) {
+        if case .adding = mode {} else { addToEnd() }
+        add(place.lat, place.lon, name: place.name)
+        look(at: .point(lat: place.lat, lon: place.lon))
+    }
+
+    // MARK: Following roads
+
+    private func moved(_ ref: PointRef) {
+        guard let id = editor?[ref]?.id else { return }
+        pathPoints.remove(id)
+        followNote = nil
+        for (s, way) in followed where s.from == id || s.to == id { follow(s.from, s.to, by: way) }
+    }
+
+    private func follow(_ from: UInt32, _ to: UInt32, by travel: Travel) {
+        guard let editor else { return }
+        let s = Stretch(from: from, to: to)
+        followed[s] = travel
+        waiting.removeAll { $0.stretch == s }
+        waiting.append((s, editor.revision))
+        isFollowing = true
+        guard followTask == nil else { return }
+        followTask = Task { [weak self] in
+            // One at a time: Apple only answers so many questions a minute.
+            while let self, let next = self.waiting.first {
+                await self.findWay(next.stretch, edit: next.edit)
+                if Task.isCancelled { return }
+            }
+            self?.followTask = nil
+            self?.isFollowing = false
+        }
+    }
+
+    /// The ends of a stretch as they are now, if there's nothing between them that someone put there.
+    private func ends(_ s: Stretch) -> (GPXPoint, GPXPoint)? {
+        guard let document, let at = document.stretch(s.from, s.to) else { return nil }
+        let points = document.lists[at.list].points
+        guard points[at.from + 1..<at.to].allSatisfy({ pathPoints.contains($0.id) }) else { return nil }
+        return (points[at.from], points[at.to])
+    }
+
+    private func findWay(_ s: Stretch, edit: Int) async {
+        guard let (a, b) = ends(s) else { waiting.removeAll { $0.stretch == s }; return }
+        let way = followed[s] ?? travel
+        var path: [(lat: Double, lon: Double)] = [], note: String?
+        do {
+            path = Path.simplified(try await Directions.path(from: (a.lat, a.lon), to: (b.lat, b.lon), by: way)).map(Self.rounded)
+        } catch { note = Directions.explain(error, by: way) }
+        guard !Task.isCancelled else { return }
+        // Moved in the meantime: it's asked for again.
+        guard let (c, d) = ends(s), c.lat == a.lat, c.lon == a.lon, d.lat == b.lat, d.lon == b.lon else { return }
+        waiting.removeAll { $0.stretch == s }
+        followNote = note
+        let joins = editor?.revision == edit
+        var change: Path.Change?
+        self.edit { change = $0.setPath(from: s.from, to: s.to, path, after: edit); return [] }
+        // Both sides of a point that was moved are undone together with it.
+        if joins, let now = editor?.revision { for i in waiting.indices where waiting[i].edit == edit { waiting[i].edit = now } }
+        guard let change else { return }
+        pathPoints.formUnion(change.ids)
+        keepPlace(change)
+    }
+
+    /// What's selected, and where the next point goes, stay with the same points when others come in before them.
+    private func keepPlace(_ c: Path.Change) {
+        func now(_ r: PointRef) -> PointRef? { r.list != c.list ? r : c.moved(r.index).map { PointRef(list: r.list, index: $0) } }
+        switch selection {
+        case .none: break
+        case .point(let r): selection = now(r).map(Selection.point) ?? .none
+        case .place(let l, _, _, _): if l == c.list { selection = .none }
+        case .many(var m):
+            m[c.list] = m[c.list]?.compactMap(c.moved)
+            m = m.filter { !$0.value.isEmpty }
+            selection = m.isEmpty ? .none : .many(m)
+        }
+        switch mode {
+        case .browse, .area: break
+        case .rangeEnd(let r): mode = now(r).map(Mode.rangeEnd) ?? .browse
+        case .adding(let l, let i, let forward):
+            guard l == c.list else { break }
+            // Forward it follows the point before it, backward the one after.
+            mode = .adding(list: l, index: forward ? (c.moved(i - 1) ?? c.from) + 1 : c.moved(i) ?? c.from + 1, forward: forward)
+        }
+    }
+
+    private func stopFollowing() {
+        followTask?.cancel()
+        followTask = nil
+        waiting = []
+        isFollowing = false
+        followNote = nil
+    }
+
+    private func forgetRoads() {
+        stopFollowing()
+        followed = [:]
+        pathPoints = []
+    }
 
     func addAtPlace() {
         guard case .place(let l, let index, let lat, let lon) = selection else { return }
@@ -208,7 +349,18 @@ final class EditorModel: ObservableObject {
 
     func deleteSelected() {
         switch selection {
-        case .point(let ref): delete([ref.list: [ref.index]])
+        case .point(let ref):
+            guard let document, document.lists[ref.list].isLine else { delete([ref.list: [ref.index]]); return }
+            let points = document.lists[ref.list].points
+            let near = document.neighbours(of: ref.index, in: ref.list, skipping: pathPoints)
+            // At the end of the line the road to it goes too; in the middle, one is found that passes it by.
+            let last = near.after == nil, first = near.before == nil
+            let from = last ? near.before.map { $0 + 1 } ?? ref.index : ref.index
+            let to = first ? near.after.map { $0 - 1 } ?? ref.index : ref.index
+            delete([ref.list: Array(from...to)])
+            if let b = near.before, let a = near.after, b < ref.index - 1, a > ref.index + 1, !pathPoints.contains(points[ref.index].id) {
+                follow(points[b].id, points[a].id, by: followed[Stretch(from: points[b].id, to: points[ref.index].id)] ?? travel)
+            }
         case .many(let m): delete(m)
         default: break
         }
@@ -223,6 +375,7 @@ final class EditorModel: ObservableObject {
     func redo() { step { $0.redo() } }
 
     private func step(_ f: (inout GPXEditor) -> Set<Int>) {
+        stopFollowing()
         // Indices can shift, so the selected point is found again by its identity.
         let chosen = selectedPoint
         selection = .none

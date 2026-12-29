@@ -3,7 +3,7 @@
 A native iPhone app that edits GPX files and turns them into animated map videos for Instagram and the like. iOS 18 or later.
 
 It has two tabs, which work on the same project: a GPX file and the video made from it. Without a file, a blank project lets
-you tap the route onto the map. A project can be saved as one `.gpxreel`
+you tap the route onto the map. Points can also be found by searching for a place, and joined along roads or trails. A project can be saved as one `.gpxreel`
 file, with the route and every setting, and opened again later. Before anything unsaved is replaced, the app asks.
 
 **GPX Editor:** move, add and delete points on a map, change names, elevations and times, and save the result as a new GPX file. The original

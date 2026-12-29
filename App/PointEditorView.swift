@@ -7,6 +7,7 @@ struct PointEditorView: View {
     let project: ProjectModel
     @State private var showingList = false
     @State private var showingAbout = false
+    @State private var searching = false
     @State private var editing: PointRef?
     /// How much of the map the controls at the bottom cover.
     @State private var covered: CGFloat = 0
@@ -25,6 +26,7 @@ struct PointEditorView: View {
         }
         .sheet(isPresented: $showingAbout) { AboutView(studio: studio) }
         .sheet(isPresented: $showingList) { PointListView(model: model) }
+        .sheet(isPresented: $searching) { PlaceSearchView { model.add($0) } }
         .sheet(item: $editing) { EditPointView(model: model, ref: $0) }
         .sheet(item: $model.export) { e in ShareSheet(urls: [e.url]) { model.exported() } }
     }
@@ -75,8 +77,7 @@ struct PointEditorView: View {
 
     @ViewBuilder private var bottom: some View {
         switch model.mode {
-        case .adding:
-            prompt("Tap the map to add points", model.hasPoints ? "Drag the last one to adjust it." : "Start where your trip began.", button: "Done") { model.mode = .browse }
+        case .adding: addingCard
         case .area:
             prompt("Drag across the map to select points", nil, button: "Cancel") { model.mode = .browse }
         case .rangeEnd:
@@ -101,6 +102,33 @@ struct PointEditorView: View {
         .modifier(Card())
     }
 
+    private var addingCard: some View {
+        VStack(spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Tap the map to add points").font(.headline)
+                    Text(model.isFollowing ? "Finding the way…" : model.followNote
+                         ?? (model.hasPoints ? "Drag the last one to adjust it." : "Start where your trip began."))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if model.isFollowing { ProgressView() }
+                Button("Done") { model.mode = .browse }.buttonStyle(.borderedProminent)
+            }
+            Toggle("Follow Roads or Trails", isOn: $model.follows).font(.subheadline)
+            if model.follows {
+                Picker("Travelling by", selection: $model.travel) {
+                    ForEach(Travel.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+            }
+            Button { searching = true } label: { Label("Search for a Place", systemImage: "magnifyingglass").frame(maxWidth: .infinity) }
+                .buttonStyle(.bordered)
+        }
+        .padding(8)
+        .modifier(Card())
+    }
+
     private var firstCard: some View {
         prompt("No points yet", "Tap them onto the map, one after another.", button: "Add Points") { model.addToEnd() }
     }
@@ -113,6 +141,8 @@ struct PointEditorView: View {
             }
             HStack(spacing: 0) {
                 action("Edit", "pencil") { editing = ref }
+                    // Points are still being filled in, which moves this one along the list.
+                    .disabled(model.isFollowing)
                 if model.document?.lists[ref.list].isLine == true {
                     Menu {
                         Button("Add After This Point", systemImage: "arrow.right.to.line") { model.startAdding(after: true) }
