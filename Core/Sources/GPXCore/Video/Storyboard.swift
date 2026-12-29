@@ -578,7 +578,8 @@ struct Storyboard: Sendable {
         let room = (side: 0.23, top: tall ? 0.42 : 0.30, bottom: tall ? 0.50 : 0.42)
         var whole = CameraView.showing(outline, heading: turn, tilt: s.camera == .overview ? tilt : min(tilt, 0.5),
                                        width: Double(w), height: Double(h), round: s.globe, room: room)
-        if s.globe, CameraView.roundness(whole.width) > 0.95 || vertices.map(\.x).max()! - vertices.map(\.x).min()! > Geo.world / 4 {
+        let wholeEarth = s.globe && (CameraView.roundness(whole.width) > 0.95 || vertices.map(\.x).max()! - vertices.map(\.x).min()! > Geo.world / 4)
+        if wholeEarth {
             // Too much for one side of a map: the whole Earth, turned to the middle of the journey.
             let sum = outline.reduce(V3.zero) { $0 + CameraView.direction($1.0, $1.1) } / Double(outline.count)
             var middle = length(of: sum) > 0.12 ? CameraView.mapPlace(unit(sum)) : (whole.x, whole.y)
@@ -625,7 +626,7 @@ struct Storyboard: Sendable {
         if intro > 0 {
             let end = min(Int(intro * rate), n - 1)
             var start = far(from: cameras[end])
-            if s.globe, CameraView.roundness(whole.width) > 0.95, let first = vertices.first {
+            if wholeEarth, let first = vertices.first {
                 // Turn the ball towards where the journey begins, so the first place isn't on its edge.
                 let middle = unit(CameraView.direction(whole.x, whole.y) * 0.45 + CameraView.direction(first.x, first.y) * 0.55)
                 let place = CameraView.mapPlace(middle)
@@ -647,8 +648,8 @@ struct Storyboard: Sendable {
             let time = min(s.outro * 0.6, 2.4)
             for i in begin..<n {
                 var c = cameras[i].toward(end, smooth((Double(i) / rate - travelEnd) / time))
-                if s.endTurn, s.globe, CameraView.roundness(whole.width) > 0.9 {
-                    // The ball keeps turning gently until the end.
+                if s.endTurn, wholeEarth {
+                    // The ball keeps turning gently until the end. Closer by, the same turn would carry the route out of view.
                     let on = max(0, Double(i) / rate - travelEnd - time * 0.4), rest = max(s.outro - time * 0.4, 0.1)
                     c.x += Geo.world * (min(0.016, 0.07 / rest) * on * smooth(on / 1.5))
                 }

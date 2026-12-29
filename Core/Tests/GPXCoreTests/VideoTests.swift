@@ -23,6 +23,29 @@ final class VideoTests: XCTestCase {
         return (try? Data(contentsOf: file)).flatMap { CountryMap($0) } ?? .none
     }()
 
+    /// However long the trip, the last picture has all of it: only a whole Earth turns at the end.
+    func testWholeRouteIsInViewAtTheEnd() throws {
+        for km in Array(stride(from: 10.0, to: 600, by: 5)) + Array(stride(from: 600, through: 4000, by: 100)) {
+            // From Melbourne to the north-east, on flat and round maps alike.
+            let far = km / 111.2 * 0.7
+            let text = (0...80).map { "<trkpt lat=\"\(-37.8 + far * Double($0) / 80)\" lon=\"\(145 + far * 1.25 * Double($0) / 80)\"/>" }.joined()
+            let route = try XCTUnwrap(Route(try GPXDocument(data: Data("<gpx><trk><trkseg>\(text)</trkseg></trk></gpx>".utf8))))
+            var s = VideoSettings()
+            VideoPreset.trip.apply(to: &s)
+            s.suit(route)
+            s.globe = true
+            s.endTurn = true
+            let board = Storyboard(route, .init(), s), (w, h) = s.size(shortSide: 720)
+            for c in [board.cameras[0], board.cameras[board.cameras.count - 1]] {
+                let v = CameraView(c, width: Double(w), height: Double(h), round: true)
+                for p in route.points {
+                    let q = try XCTUnwrap(v.screen(v.local(p.x, p.y)), "\(km) km")
+                    XCTAssertTrue(q.x > 0 && q.x < Double(w) && q.y > 0 && q.y < Double(h), "\(km) km: \(Int(q.x)), \(Int(q.y))")
+                }
+            }
+        }
+    }
+
     func testCountries() throws {
         let map = Self.countries
         func name(_ lat: Double, _ lon: Double) -> String? { let p = Geo.project(lat, lon); return map.find(p.x, p.y).map { map.countries[$0].name } }
